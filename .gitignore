@@ -1,0 +1,16 @@
+node_modules/
+logs/
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+dkim/
+relay.env
+.env
+*.env
+!example.env
+*.bak*
+*.bak*-*
+harness_gmail.mjs
+config/

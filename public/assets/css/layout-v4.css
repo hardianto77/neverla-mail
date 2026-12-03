@@ -1,0 +1,505 @@
+/* ─────────────────────────────────────────────────────────────
+   neverla.web.id — layout v4 (Unified Desktop + Mobile + Consistency)
+   Loaded last on every page. Breakpoints aligned at 640px / 960px.
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 1 · Header & Navigation Consistency Across All Pages ───── */
+.hd-inbox{
+  display:none;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  height:40px;
+  padding:0 14px;
+  border-radius:var(--r-s, 10px);
+  border:1px solid var(--line, #e2e8f0);
+  background:#fff;
+  color:var(--ink, #0f172a);
+  font-size:14px;
+  font-weight:600;
+  letter-spacing:-.01em;
+  white-space:nowrap;
+  text-decoration:none;
+  transition:background .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease);
+}
+.hd-inbox:hover,
+.hd-inbox:focus-visible{
+  background:var(--brand-05, #f2f7f6);
+  border-color:var(--brand-30, #cfe3df);
+  color:var(--brand, #1b54d6);
+  text-decoration:none;
+}
+.hd-burger{
+  width:40px !important;
+  height:40px !important;
+  border-radius:var(--r-s, 10px) !important;
+}
+
+/* On inbox / gmail workspace pages, don't compete with page-level inbox CTAs */
+body.page-inbox .hd-act > .btn-primary,
+body.page-inbox-open .hd-act > .btn-primary,
+body.page-gmail .hd-act > .btn-primary{
+  display:none !important;
+}
+body.page-inbox .hd-inbox,
+body.page-inbox-open .hd-inbox{
+  display:none !important;
+}
+
+/* ── 2 · Hero & Composer Visual Polish (All Viewports) ──────── */
+/* Immediate full-opacity paint: never leave hero card or facts washed out mid-fade */
+.hero-eyebrow,
+.hero-h,
+.hero-sub,
+.hero-grab,
+.hero .facts li{
+  animation:none !important;
+  opacity:1 !important;
+  transform:none !important;
+}
+
+/* Smooth fade at bottom of hero gradient into white content below */
+.hero{
+  border-bottom:0 !important;
+}
+.hero::after{
+  content:"";
+  position:absolute;
+  inset-inline:0;
+  inset-block-end:0;
+  height:96px;
+  pointer-events:none;
+  background:linear-gradient(180deg, rgba(255,255,255,0) 0%, #ffffff 100%);
+  z-index:0;
+}
+.hero > .wrap{ position:relative; z-index:1; }
+
+/* Unified composer field border & crisp monospace sizing */
+.composer-field{
+  border:1.5px solid #cbd5e1 !important;
+  box-shadow:var(--sh-1) !important;
+}
+.composer-field:focus-within{
+  border-color:var(--brand, #1b54d6) !important;
+  box-shadow:0 0 0 4px var(--tint, rgba(27,84,214,.14)) !important;
+}
+.composer-user{
+  font-size:clamp(16px, 2vw, 19px) !important;
+  color:var(--ink, #0f172a) !important;
+}
+.composer-domain,
+.composer-domain-btn{
+  font-family:var(--ff-mono, ui-monospace, monospace) !important;
+  font-size:clamp(14px, 1.6vw, 16px) !important;
+  font-weight:500 !important;
+  color:var(--ink, #0f172a) !important;
+  border-inline-start:1.5px solid #cbd5e1 !important;
+}
+.composer-go{
+  opacity:1 !important;
+  color:#fff !important;
+}
+.composer-note{
+  color:#475569 !important;
+}
+.composer-note a{
+  white-space:nowrap;
+}
+
+/* Crisp readable trust facts on all screens */
+.hero .facts{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:10px 26px;
+  margin:20px auto 0 !important;
+  color:#334155 !important;
+  font-size:14px;
+}
+.hero .facts li{
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+
+/* ── 3 · Phone & Tablet (< 960px) ───────────────────────────── */
+@media (max-width: 959.98px){
+  /* Unified mobile/tablet nav: burger + drawer on ALL pages, no bottom .tb bar */
+  .hd-nav,
+  .hd-sep{ display:none !important; }
+  .hd-burger{ display:grid !important; margin-inline-start:2px; }
+
+  .tb{ display:none !important; }
+  body,
+  body.page-inbox,
+  body.page-inbox-open{ padding-bottom:0 !important; }
+
+  /* Drawer */
+  .drawer:not([hidden]){
+    display:block !important;
+    top:var(--hd-h);
+    background:#fff;
+    animation:drawer-in .18s var(--ease) both;
+  }
+  .drawer-in{ padding:10px var(--gut) calc(40px + env(safe-area-inset-bottom)); gap:10px; }
+  .drawer-list{ padding-bottom:6px; margin-bottom:12px; }
+  .drawer-link{
+    font-size:16.5px;
+    padding:13px 2px;
+    border-bottom:1px solid var(--line-2);
+  }
+  .drawer-note{ font-size:13px; margin-top:10px; }
+
+  /* Hero compact & balanced on phone/tablet */
+  .hero{
+    margin-top:calc(var(--hd-h) * -1);
+    padding-top:calc(var(--hd-h) + 18px) !important;
+    padding-bottom:26px !important;
+  }
+  .hero-h{
+    font-size:clamp(26px, 7.2vw, 34px) !important;
+    line-height:1.13 !important;
+    letter-spacing:-.026em;
+    max-width:26ch;
+    margin-inline:auto;
+    text-wrap:balance;
+  }
+  .hero-sub{
+    font-size:15px !important;
+    line-height:1.5 !important;
+    margin-top:10px !important;
+    max-width:46ch;
+  }
+  .hero-grab{ margin-top:16px !important; }
+  .hero .panel{ padding:14px !important; border-radius:18px !important; }
+
+  .hero .composer-under{
+    display:flex !important;
+    flex-wrap:wrap;
+    justify-content:space-between;
+    align-items:center;
+    margin-top:10px;
+    gap:8px 12px;
+  }
+  .hero .composer-tools{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    width:100%;
+    gap:8px;
+  }
+  .hero .composer-tools .btn{
+    flex:1 1 0;
+    justify-content:center;
+    min-height:40px;
+    padding:0 10px;
+    font-size:13.5px;
+    border:1px solid var(--line, #e2e8f0);
+    border-radius:10px;
+    background:#f8fafc;
+    color:var(--ink, #0f172a);
+  }
+  .hero .composer-note{
+    flex:1 0 100%;
+    text-align:center;
+    font-size:12.5px;
+    line-height:1.45;
+  }
+
+  /*Keep lang-fab compact and reachable on mobile when .tb is hidden */
+  .lang-fab{
+    display:inline-flex !important;
+    height:36px !important;
+    min-height:36px !important;
+    padding-inline:10px !important;
+    font-size:12.5px !important;
+    inset-block-end:calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+    inset-inline-end:12px !important;
+  }
+  body.page-inbox .lang-fab,
+  body.page-inbox-open .lang-fab{
+    display:none !important;
+  }
+}
+
+/* Phone-only header & facts grid (< 640px) */
+@media (max-width: 639.98px){
+  .hd-inbox{ display:inline-flex; }
+  body.page-inbox .hd-inbox,
+  body.page-inbox-open .hd-inbox{ display:none !important; }
+
+  .hero .facts{
+    display:grid !important;
+    grid-template-columns:repeat(2, minmax(0,1fr));
+    gap:8px 12px;
+    margin-top:16px !important;
+    padding-inline:4px;
+    text-align:left;
+    font-size:13px;
+    line-height:1.35;
+  }
+  .hero .facts li{
+    align-items:flex-start;
+    gap:7px;
+  }
+  .hero .facts li::before{
+    content:"";
+    flex:0 0 5px;
+    width:5px; height:5px;
+    margin-top:6px;
+    border-radius:50%;
+    background:var(--brand, #1b54d6);
+    opacity:.75;
+  }
+
+  /* Compact inbox header bar on phones & split-screen */
+  .ibx-bar{ padding:10px 0 !important; }
+  .ibx-bar-in{ gap:8px !important; }
+  .ibx-act .btn{ min-height:42px !important; font-size:13.5px !important; }
+  .ibx-list-hd .ibx-hd-ref{ display:none !important; }
+}
+
+/* Tablet (640px–959.98px): hide .hd-inbox since .hd-act > .btn-primary is shown */
+@media (min-width: 640px) and (max-width: 959.98px){
+  .hd-inbox{ display:none !important; }
+  .hero .composer-tools{ width:auto; justify-content:flex-start; }
+  .hero .composer-tools .btn{ flex:none; }
+  .hero .composer-note{ flex:none; text-align:left; }
+}
+
+/* Very small phones (<= 389px) */
+@media (max-width: 389.98px){
+  .hd-inbox{ padding:0 11px; font-size:13.5px; }
+  .hero-h{ font-size:24.5px !important; }
+  .hero-sub{ font-size:14.5px !important; }
+  .hero .facts{ font-size:12.5px; gap:7px 8px; }
+}
+
+/* ── 4 · Desktop (960px+) ───────────────────────────────────── */
+@media (min-width: 960px){
+  .hd-inbox{ display:none !important; }
+  .hero-h{ max-width:32ch; text-wrap:balance; }
+
+  /* Slightly tighter hero on laptop/desktop so section below isn't cut awkwardly */
+  .hero{
+    padding:calc(var(--hd-h) + clamp(28px, 3.6vw, 48px)) 0 clamp(36px, 4vw, 54px) !important;
+  }
+
+  .hero .composer-tools .btn:first-child{
+    margin-inline-start:-10px;
+  }
+
+  /* Inbox: align left & right empty states vertically and clear floating lang-fab */
+  .ibx-list-pane{
+    display:flex !important;
+    flex-direction:column !important;
+    min-height:60vh !important;
+  }
+  .ibx-list-pane .ibx-empty:not([hidden]){
+    flex:1 1 auto !important;
+    display:flex !important;
+    flex-direction:column !important;
+    align-items:center !important;
+    justify-content:center !important;
+    margin:0 !important;
+  }
+  .ibx-main{
+    padding-bottom:64px !important;
+  }
+  .lang-fab{
+    height:38px !important;
+    min-height:38px !important;
+    padding-inline:11px !important;
+    font-size:13px !important;
+    inset-block-end:14px !important;
+    inset-inline-end:16px !important;
+  }
+}
+
+/* ── 5 · Inbox Consistency Polish (All Viewports) ───────────── */
+.ibx-alias-btn{
+  width:32px !important;
+  height:32px !important;
+  border:1px solid var(--line, #e2e8f0) !important;
+  border-radius:7px !important;
+  background:#fff !important;
+}
+.ibx-alias-btn:hover{
+  background:var(--bg-2, #f8fafc) !important;
+  color:var(--ink, #0f172a) !important;
+}
+
+/* ── 6 · Gmail Studio Unified Responsive Layout ─────────────── */
+.gm-studio-wrap{
+  padding-block:24px 56px !important;
+  display:flex;
+  flex-direction:column;
+  gap:18px;
+}
+.gm-hero-grid{
+  display:grid;
+  grid-template-columns:minmax(0, 1.35fr) minmax(0, 1fr);
+  gap:18px;
+  align-items:start !important;
+}
+.gm-ws-grid{
+  display:grid;
+  grid-template-columns:minmax(310px, 400px) minmax(0, 1fr);
+  gap:18px;
+  align-items:stretch;
+}
+.gm-card{
+  display:flex;
+  flex-direction:column;
+}
+.gm-card-head{
+  display:flex;
+  justify-content:space-between;
+  align-items:flex-start;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.gm-card-title{
+  margin:0;
+  font-size:clamp(18px, 2vw, 21px) !important;
+  font-weight:650;
+  letter-spacing:-.02em;
+  line-height:1.25;
+  color:var(--ink, #0f172a);
+}
+.gm-card-sub{
+  margin:4px 0 0;
+  font-size:13.5px;
+  line-height:1.45;
+  color:var(--muted, #64748b);
+}
+.gm-pill-badge{
+  display:inline-flex;
+  align-items:center;
+  padding:4px 10px;
+  border-radius:999px;
+  background:#f1f5f9;
+  border:1px solid #cbd5e1;
+  color:#334155;
+  font-family:var(--ff-mono, ui-monospace, monospace);
+  font-size:11.5px;
+  font-weight:600;
+  white-space:nowrap;
+}
+.gm-ctrl{
+  display:grid !important;
+  grid-template-columns:minmax(0, 1.25fr) minmax(0, 1fr);
+  gap:8px !important;
+  margin-top:12px;
+  align-items:stretch;
+}
+.gm-custom-row{
+  grid-column:1 / -1;
+  display:flex;
+  gap:8px;
+  align-items:stretch;
+}
+.gm-custom-row input{
+  flex:1 1 auto;
+  min-width:0;
+}
+.gm-custom-row .btn{
+  flex:none;
+  white-space:nowrap;
+}
+.gm-ctrl select,
+.gm-ctrl input,
+.gm-form input{
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+}
+.gm-tabs{
+  display:flex !important;
+  flex-wrap:nowrap !important;
+  gap:4px !important;
+  overflow-x:auto;
+  scrollbar-width:none;
+}
+.gm-tabs::-webkit-scrollbar{ display:none; }
+.gm-tab{
+  white-space:nowrap;
+  padding:6px 9px !important;
+  font-size:12.5px !important;
+}
+.gm-dots{
+  max-height:none !important;
+  overflow-y:visible !important;
+  padding-bottom:2px;
+}
+
+@media (max-width: 959.98px){
+  .gm-hero-grid,
+  .gm-ws-grid{
+    grid-template-columns:minmax(0, 1fr) !important;
+  }
+  .gm-ctrl{
+    grid-template-columns:minmax(0, 1.25fr) minmax(0, 1fr) !important;
+  }
+}
+
+@media (max-width: 639.98px){
+  .gm-studio-wrap{ padding-block:14px 40px !important; gap:14px; }
+  .gm-card{ padding:16px !important; }
+  .gm-addr-bar{
+    display:grid !important;
+    grid-template-columns:repeat(3, minmax(0, 1fr)) !important;
+    gap:8px !important;
+    padding:10px !important;
+  }
+  .gm-addr-in{
+    grid-column:1 / -1 !important;
+    width:100%;
+    padding:4px 2px 6px !important;
+    border-bottom:1px solid var(--line-2, #e2e8f0) !important;
+    font-size:15px !important;
+  }
+  .gm-addr-bar .btn{
+    width:100%;
+    min-height:40px;
+    padding-inline:8px;
+    font-size:13.5px;
+    justify-content:center;
+  }
+
+  .gm-otp-row{
+    flex-direction:column !important;
+    align-items:stretch !important;
+  }
+  .gm-otp-row .btn{
+    width:100%;
+    justify-content:center;
+  }
+}
+
+
+/* ── 7 · Gmail & OTP Responsive Polish ──────────────────────── */
+.gm-dot{
+  max-width:100%;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.gm-item,
+.gm-status,
+#rSubject,
+#rMeta{
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+@media (max-width: 639.98px){
+  .gm-card-head{
+    flex-direction:column;
+    align-items:flex-start;
+  }
+  .gm-ctrl{
+    grid-template-columns:minmax(0, 1fr) !important;
+  }
+  .gm-frame{
+    min-height:320px !important;
+  }
+}

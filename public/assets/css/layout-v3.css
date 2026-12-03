@@ -1,0 +1,98 @@
+/* =====================================================================
+   Neverla — Layout System v3 (Unified 640px / 960px Breakpoint Scale)
+     phone   <640px    : header(56) + 16px gutters
+     tablet  640–959   : header(56) + burger/drawer + 24px gutters
+     desktop 960+      : header(60) + inline nav + 32px–40px gutters
+   Container max-width: 1240px (narrow prose: 820px)
+   ===================================================================== */
+
+:root{
+  --gut: 16px;
+  --hd-h: 56px;
+  --wrap-max: 1240px;
+  --narrow-max: 820px;
+}
+@media (min-width:640px){ :root{ --gut:24px } }
+@media (min-width:960px){ :root{ --gut:32px; --hd-h:60px } }
+@media (min-width:1320px){ :root{ --gut:40px } }
+
+/* ---------- containers: single gutter source ---------- */
+.wrap, .wrap-narrow{
+  width:100% !important;
+  margin-inline:auto !important;
+  padding-inline:var(--gut) !important;
+  box-sizing:border-box !important;
+}
+.wrap{ max-width:var(--wrap-max) !important; }
+.wrap-narrow{ max-width:var(--narrow-max) !important; }
+
+/* header inner shares the exact same container metrics as content */
+.hd-in{
+  width:100% !important;
+  max-width:var(--wrap-max) !important;
+  margin-inline:auto !important;
+  padding-inline:var(--gut) !important;
+  gap:clamp(8px,1.5vw,16px) !important;
+  box-sizing:border-box !important;
+}
+.hd{
+  height:var(--hd-h) !important;
+  min-height:var(--hd-h) !important;
+  flex:0 0 auto !important;
+}
+
+/* anchors clear the sticky header */
+html{ scroll-padding-top:calc(var(--hd-h) + 16px); }
+
+/* ---------- navigation modes ---------- */
+/* phone & tablet (<960px): consistent header + burger drawer */
+@media (max-width:959.98px){
+  .hd-nav, .hd-sep{ display:none !important; }
+  .hd-burger{ display:grid !important; }
+  .drawer:not([hidden]){ display:block !important; }
+  .tb{ display:none !important; }
+  body, body.page-inbox, body.page-inbox-open{ padding-bottom:0 !important; }
+}
+
+@media (max-width:639.98px){
+  .hd-act > .btn{ display:none !important; }
+}
+
+@media (min-width:640px) and (max-width:959.98px){
+  .hd-act > .btn{ display:inline-flex !important; }
+}
+
+/* desktop (960px+): inline nav, no burger, no drawer, no tab bar */
+@media (min-width:960px){
+  .hd-nav, .hd-sep{ display:block !important; }
+  .hd-act > .btn{ display:inline-flex !important; }
+  .hd-burger, .drawer, .tb{ display:none !important; }
+  body, body.page-inbox, body.page-inbox-open{ padding-bottom:0 !important; }
+  .hd-link{ font-size:15px; padding:9px 11px; }
+  .hd-act{ gap:10px !important; }
+  .hd-act > .btn{ min-height:38px; }
+}
+@media (min-width:960px) and (max-width:1120px){
+  .hd-list{ gap:0 !important; }
+  .hd-link{ font-size:13.5px !important; padding-inline:8px !important; }
+}
+
+/* drawer inherits container rhythm */
+.drawer-in{
+  max-width:var(--wrap-max);
+  margin-inline:auto;
+  padding:14px var(--gut) 40px;
+}
+
+/* ---------- rhythm: read-measure & card grids ---------- */
+.doc-s p, .doc-body p{ max-width:74ch; }
+.doc-lede{ max-width:58ch; }
+
+/* language icon in header (moved from floating FAB) */
+.lang-fab{display:none !important}
+.hd-lang{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;min-width:38px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r-s);background:#fff;color:var(--ink-2);font:600 13.5px/1 var(--ff);letter-spacing:.05em;cursor:pointer;transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease)}
+.hd-lang:hover{background:var(--bg-2);border-color:#c9d8fb;color:var(--ink)}
+.hd-lang-g{width:16px;height:16px;color:var(--muted);transition:color .15s var(--ease)}
+.hd-lang:hover .hd-lang-g{color:var(--brand)}
+@media (max-width:639px){.hd-lang{min-height:40px;min-width:40px;padding:0}.hd-lang-c{display:none}}
+@media (max-width:379px){.hd-act{gap:4px}.hd-lang{min-width:36px;min-height:36px}}
