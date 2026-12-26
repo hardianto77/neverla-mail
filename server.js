@@ -26,6 +26,9 @@ import {
   generateDotAliases,
   fetchTempGmailsRandom,
   fetchTempGmailsMailbox,
+  allocatePoolAddress,
+  syncGmailMailbox,
+  findPoolSession,
   hasAccountFor as gmailHasAccount,
   listAccountsPublic as gmailListAccountsPublic,
   isInternalAccount as gmailIsInternal,
@@ -33,6 +36,19 @@ import {
   formatPoolAlias as gmailFormatPoolAlias,
   gmailStatus
 } from './gmail.mjs';
+import {
+  EXTERNAL_POOL_DOMAINS,
+  EMAILMUX_DEAD_GMAIL_BASES,
+  TEMPTF_DEAD_GMAIL_BASES,
+  ensureExternalPoolSchema,
+  saveExternalSession,
+  findExternalSession,
+  activateEmailMuxAddress,
+  isDeadExternalBase,
+  allocateExternalPoolAddress,
+  syncExternalPoolMailbox,
+  externalPoolStatus
+} from './providers_extra.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,7 +61,8 @@ const YOPMAIL_DOMAINS = [
 ];
 const GUERRILLA_DOMAINS = ["sharklasers.com", "guerrillamailblock.com", "guerrillamail.com", "grr.la", "guerrillamail.net", "guerrillamail.org", "guerrillamail.de", "guerrillamail.biz", "guerrillamail.info", "spam4.me", "pokemail.net"];
 const MAILTM_DOMAINS = ['euploading.com'];
-const VERZ_DOMAINS = ['hiyaa.biz.id','jalil.biz.id','nawawi.biz.id','nawawo.biz.id','nawiwa.biz.id','nawowa.biz.id','nawowo.biz.id','walah.biz.id','walawe.biz.id','wanawa.biz.id','wanawi.biz.id','wawawi.biz.id','wawowi.biz.id','wawowo.biz.id','wawoyu.biz.id','wawuwa.biz.id','wawuwu.biz.id','wayowi.biz.id','wazawa.biz.id','wazaza.biz.id','wiwiwo.biz.id','wowawi.biz.id','wowowi.biz.id','wowowo.biz.id','wuwawa.biz.id','wuwawi.biz.id'];
+const TEMPMAILPLUS_DOMAINS = ['fexpost.com', 'fextemp.com', 'merepost.com', 'mailto.plus', 'fexbox.org', 'rover.info', 'any.pink'];
+let VERZ_DOMAINS = ['hiyaa.biz.id','jalil.biz.id','nawawi.biz.id','nawawo.biz.id','nawiwa.biz.id','nawowa.biz.id','nawowo.biz.id','walah.biz.id','walawe.biz.id','wanawa.biz.id','wanawi.biz.id','wawawi.biz.id','wawowi.biz.id','wawowo.biz.id','wawoyu.biz.id','wawuwa.biz.id','wawuwu.biz.id','wayowi.biz.id','wazawa.biz.id','wazaza.biz.id','wiwiwo.biz.id','wowawi.biz.id','wowowi.biz.id','wowowo.biz.id','wuwawa.biz.id','wuwawi.biz.id'];
 
 // In-memory Mail.tm token cache
 const mailTmTokens = new Map();
@@ -195,6 +212,59 @@ async function syncGuerrillaMailbox(address) {
   return inserted;
 }
 
+async function syncTempmailPlusMailbox(address) {
+  const normalized = normalizeEmail(address);
+  if (!normalized) return [];
+  const API = 'https://tempmail.plus/api/mails';
+  const j = async (url) => { try { return await (await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })).json(); } catch { return null; } };
+  const list = await j(`${API}?email=${encodeURIComponent(normalized)}&limit=25`);
+  const items = list && Array.isArray(list.mail_list) ? list.mail_list : [];
+  const inserted = [];
+  for (const tm of items) {
+    if (!tm || !tm.mail_id) continue;
+    const id = 'tmp_' + crypto.createHash('sha1').update(`${normalized}:${tm.mail_id}`).digest('hex').slice(0, 24);
+    if (db.prepare('SELECT id FROM messages WHERE id = ?').get(id)) continue;
+    const full = await j(`${API}/${encodeURIComponent(tm.mail_id)}?email=${encodeURIComponent(normalized)}`);
+    const subj = (full && full.subject) || tm.subject || '(no subject)';
+    const text = (full && full.text) || '';
+    const html = (full && full.html) || '';
+    const rawFrom = (full && (full.from_mail || full.from)) || tm.from_mail || 'unknown@unknown';
+    const from = gmailMaskSender(db, rawFrom);
+    const fromName = (full && full.from_name) || tm.from_name || null;
+    const meta = extractOtp({ subject: subj, text, html });
+    const dRaw = (full && full.date) || tm.time;
+    const d = dRaw ? new Date(dRaw) : new Date();
+    const ts = Number.isNaN(d.getTime()) ? Math.floor(Date.now() / 1000) : Math.floor(d.getTime() / 1000);
+    try {
+      stmtInsertMsg.run(id, normalized, null, null, from, fromName, normalized, subj,
+        new Date(ts * 1000).toISOString(), 0, text, text ? 0 : 1, html, '[]',
+        new Date((ts + 5 * 86400) * 1000).toISOString(), ts, meta.otp || null);
+      publish(normalized, { id, to: normalized, from, from_name: fromName, subject: subj, text, html, otp: meta.otp || null, otp_meta: meta, date: new Date(ts * 1000).toISOString() });
+      inserted.push(id);
+    } catch {}
+  }
+  return inserted;
+}
+
+async function refreshVerzDomains() {
+  try {
+    const r = await fetch("https://mail.verssache.dev/api/v1/domains", { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return;
+    const o = await r.json();
+    const items = o && o.success && Array.isArray(o.data) ? o.data : [];
+    const fresh = items.map(x => String((x && x.domain) || x || '').trim().toLowerCase()).filter(d => d && d.includes('.'));
+    if (!fresh.length) return;
+    VERZ_DOMAINS = Array.from(new Set([...VERZ_DOMAINS, ...fresh]));
+    PUBLIC_DOMAINS = Array.from(new Set([
+      ...PRIORITY_PUBLIC_DOMAINS,
+      ...CORE_CLOUDFLARE_DOMAINS,
+      ...UPSTREAM_PUBLIC_DOMAINS,
+      ...VERZ_DOMAINS,
+      ...CLOUDFLARE_DOMAINS
+    ])).filter(d => !EXCLUDED_DOMAINS.has(d));
+  } catch {}
+}
+
 async function syncVerzMailbox(address) {
   const normalized = normalizeEmail(address);
   if (!normalized) return [];
@@ -210,12 +280,13 @@ async function syncVerzMailbox(address) {
     if (db.prepare("SELECT id FROM messages WHERE id = ?").get(id)) continue;
     const full = await j(API + "/message/" + encodeURIComponent(mid));
     const subj = (full && (full.subject || full.title)) || vm.subject || "(no subject)";
-    const text = (full && (full.text || full.body)) || vm.text || vm.excerpt || "";
-    const html = (full && (full.html || full.html_body)) || vm.html || "";
-    const from = (full && (full.from || full.from_email)) || vm.from || vm.from_email || "unknown@unknown";
-    const fromName = (full && full.from_name) || vm.from_name || null;
+    const text = (full && (full.textBody || full.text || full.body)) || vm.textBody || vm.text || vm.preview || vm.excerpt || "";
+    const html = (full && (full.htmlBody || full.html || full.html_body)) || vm.htmlBody || vm.html || "";
+    const rawFrom = (full && (full.fromEmail || full.from || full.from_email)) || vm.fromEmail || vm.from || vm.from_email || "unknown@unknown";
+    const from = gmailMaskSender(db, rawFrom);
+    const fromName = (full && (full.fromName || full.from_name)) || vm.fromName || vm.from_name || null;
     const meta = extractOtp({ subject: subj, text, html });
-    const dRaw = (full && (full.date || full.created_at || full.received_at)) || vm.date || vm.created_at || vm.received_at;
+    const dRaw = (full && (full.receivedAt || full.date || full.created_at || full.received_at)) || vm.receivedAt || vm.date || vm.created_at || vm.received_at;
     const d = dRaw ? new Date(dRaw) : new Date();
     const ts = Math.floor(d.getTime() / 1000) || Math.floor(Date.now() / 1000);
     try {
@@ -264,8 +335,12 @@ async function syncUpstreamProviderMailbox(address) {
     }
   } else if (GUERRILLA_DOMAINS.includes(domainPart)) {
     try { await syncGuerrillaMailbox(normalized); } catch {}
+  } else if (TEMPMAILPLUS_DOMAINS.includes(domainPart)) {
+    try { await syncTempmailPlusMailbox(normalized); } catch {}
   } else if (VERZ_DOMAINS.includes(domainPart)) {
     try { await syncVerzMailbox(normalized); } catch {}
+  } else if (EXTERNAL_POOL_DOMAINS.includes(domainPart)) {
+    try { await syncExternalPoolMailbox(db, normalized, publishStored); } catch {}
   } else if (MAILTM_DOMAINS.includes(domainPart)) {
     const mtmMessages = await fetchFromMailTm(normalized);
     if (Array.isArray(mtmMessages)) {
@@ -314,6 +389,7 @@ if (!fs.existsSync(dataDir)) {
 // Initialize SQLite database
 const dbPath = path.join(dataDir, 'mail.db');
 const db = new DatabaseSync(dbPath);
+db.exec('PRAGMA busy_timeout = 30000; PRAGMA journal_mode = WAL;');
 
 // Create tables
 db.exec(`
@@ -379,8 +455,9 @@ try {
   console.warn('[Neverla Mail] OTP backfill skipped:', e.message);
 }
 
-// Gmail provider tables (connected accounts + minted plus-address aliases)
+// Gmail & external pool provider tables
 ensureGmailSchema(db);
+ensureExternalPoolSchema(db);
 
 // Prepared statements
 const stmtInsertMsg = db.prepare(`
@@ -390,6 +467,15 @@ const stmtInsertMsg = db.prepare(`
 
 function mailboxWhereClause(normalized) {
   if (isGmailAddress(normalized)) {
+    const sess = findPoolSession(db, normalized);
+    if (sess) {
+      const localPlus = sess.local_plus_tag || normalized.split('@')[0];
+      const tagKey = (['gmailgenerator-pool', 'emailmux-pool', 'ghostinbox-pool'].includes(sess.provider) && sess.canonical_tag) ? (sess.canonical_tag || localPlus) : localPlus;
+      return {
+        sql: `(address = ? OR address = ? OR (canonical = ? AND alias = ?))`,
+        params: [`${localPlus}@gmail.com`, `${localPlus}@googlemail.com`, sess.canonical, tagKey]
+      };
+    }
     return { sql: `(address = ? OR canonical = ?)`, params: [normalized, canonicalGmail(normalized)] };
   }
   return { sql: `address = ?`, params: [normalized] };
@@ -410,18 +496,57 @@ const stmtDeleteAtts = db.prepare(`DELETE FROM attachments WHERE message_id = ?`
 const stmtMarkSeen = db.prepare(`UPDATE messages SET seen = 1 WHERE id = ?`);
 
 // Public & premium domain definitions (Cloned directly from Gmail, GrabMail & Neverla)
-const PUBLIC_DOMAINS = ["euploading.com", "zenext.web.id", "freelyai.biz.id", "devrungkad.biz.id", "bedrive.biz.id", "aries.ai.id", "ariesan.biz.id", "vimeo.biz.id", "neverla.web.id", "grabmail.io", "linqmail.com", "mixozia.com", "sharklasers.com", "grr.la", "gmail.com", "googlemail.com"].concat(VERZ_DOMAINS);
-const LOCAL_HOSTED_DOMAINS = new Set([
+const EXCLUDED_DOMAINS = new Set(['hardianto.cv']);
+const CORE_CLOUDFLARE_DOMAINS = [
   'neverla.web.id',
   'aries.ai.id',
-  'vimeo.biz.id',
   'ariesan.biz.id',
   'bedrive.biz.id',
   'devrungkad.biz.id',
   'freelyai.biz.id',
-  'zenext.web.id'
-,
-]);
+  'moverlan.biz.id',
+  'neverland.biz.id',
+  'vimeo.biz.id',
+  'zenext.web.id',
+];
+function loadCloudflareDomains() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'config', 'cloudflare-domains.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(d => String(d || '').trim().toLowerCase())
+      .filter(d => d && !EXCLUDED_DOMAINS.has(d));
+  } catch (e) {
+    console.warn('[Neverla Mail] Failed loading config/cloudflare-domains.json:', e.message);
+    return [];
+  }
+}
+const CLOUDFLARE_DOMAINS = Array.from(new Set([...CORE_CLOUDFLARE_DOMAINS, ...loadCloudflareDomains()]))
+  .filter(d => !EXCLUDED_DOMAINS.has(d));
+const PRIORITY_PUBLIC_DOMAINS = [
+  'neverla.web.id',
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'icloud.com',
+];
+const UPSTREAM_PUBLIC_DOMAINS = [
+  'euploading.com', 'grabmail.io', 'linqmail.com', 'mixozia.com',
+  'sharklasers.com', 'grr.la', ...TEMPMAILPLUS_DOMAINS,
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'icloud.com'
+];
+let PUBLIC_DOMAINS = Array.from(new Set([
+  ...PRIORITY_PUBLIC_DOMAINS,
+  ...CORE_CLOUDFLARE_DOMAINS,
+  ...UPSTREAM_PUBLIC_DOMAINS,
+  ...VERZ_DOMAINS,
+  ...CLOUDFLARE_DOMAINS
+])).filter(d => !EXCLUDED_DOMAINS.has(d));
+refreshVerzDomains();
+setInterval(refreshVerzDomains, 15 * 60 * 1000).unref?.();
+const LOCAL_HOSTED_DOMAINS = new Set(CLOUDFLARE_DOMAINS);
 
 function publishStored(arg1, arg2) {
   try {
@@ -618,10 +743,27 @@ app.use((req, res, next) => {
   next();
 });
 
+function injectDomainOptions(html, selectedDomain = 'neverla.web.id') {
+  const sel = String(selectedDomain || 'neverla.web.id').trim().toLowerCase();
+  const list = PUBLIC_DOMAINS.includes(sel) ? PUBLIC_DOMAINS : [sel, ...PUBLIC_DOMAINS];
+  const optionsHtml = list
+    .map(d => `<option value="${d}"${d === sel ? ' selected' : ''}>@${d}</option>`)
+    .join('\n');
+  const studioPriority = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'neverla.web.id'];
+  const studioList = Array.from(new Set([...studioPriority, ...list]));
+  const studioOptionsHtml = studioList
+    .map(d => `<option value="${d}"${d === 'gmail.com' ? ' selected' : ''}>@${d}</option>`)
+    .join('\n');
+  return html
+    .replace(/(<select\b[^>]*\bid="gm-domain"[^>]*>)[\s\S]*?(<\/select>)/i, `$1\n${optionsHtml}\n$2`)
+    .replace(/(<select\b[^>]*\bid="sh-d"[^>]*>)[\s\S]*?(<\/select>)/i, `$1\n${optionsHtml}\n$2`)
+    .replace(/(<select\b[^>]*\bid="aliasDomain"[^>]*>)[\s\S]*?(<\/select>)/i, `$1\n${studioOptionsHtml}\n$2`);
+}
+
 // Function to dynamically load templates from disk (Neverla live template pipeline)
-const getIndexHtml = () => fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf-8');
-const getInboxPickHtml = () => fs.readFileSync(path.join(__dirname, 'public', 'inbox.html'), 'utf-8');
-const getInboxActiveTemplate = () => fs.readFileSync(path.join(__dirname, 'public', 'inbox_active.html'), 'utf-8');
+const getIndexHtml = () => injectDomainOptions(fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf-8'));
+const getInboxPickHtml = () => injectDomainOptions(fs.readFileSync(path.join(__dirname, 'public', 'inbox.html'), 'utf-8'));
+const getInboxActiveTemplate = (selectedDomain = 'neverla.web.id') => injectDomainOptions(fs.readFileSync(path.join(__dirname, 'public', 'inbox_active.html'), 'utf-8'), selectedDomain);
 
 
 // ── Locale routes (/id, /ja, ...): serve localized pages ─────────────────────
@@ -640,24 +782,134 @@ function gmResolvePage(p) {
   for (const c of cands) { try { if (fs.existsSync(c) && fs.statSync(c).isFile()) return c; } catch (e) {} }
   return null;
 }
-function gmLocalized(file, lang) {
-  let s = fs.readFileSync(file, 'utf-8');
+function applyLocalization(html, lang) {
+  if (!lang || lang === 'en') return html;
+  let s = html;
   s = s.replace('data-loc="en"', 'data-loc="' + lang + '"');
   s = s.replace('<html lang="en"', '<html lang="' + lang + '"');
   if (lang === 'ar') s = s.replace('<html ', '<html dir="rtl" ');
   s = s.replace(/href="(\/[^"]*)"/g, (m, u) => {
     if (/^\/(assets|i18n|v1|api|openapi\.json|llms\.txt)/.test(u)) return m;
     if (/\.(css|js|png|jpe?g|svg|webp|ico|woff2?|xml|json|txt)(\?|#|$)/.test(u)) return m;
+    if (u.startsWith('/' + lang + '/') || u === '/' + lang) return m;
     return 'href="/' + lang + u + '"';
   });
   return s;
 }
+function gmLocalized(file, lang) {
+  return applyLocalization(injectDomainOptions(fs.readFileSync(file, 'utf-8')), lang);
+}
+function isBackedPoolAddress(normalized) {
+  const [localPart, domainPart] = String(normalized || '').toLowerCase().split('@');
+  if (!localPart || !domainPart || localPart === 'demo') return false;
+  if (domainPart === 'gmail.com' || domainPart === 'googlemail.com') {
+    if (gmailHasAccount(db, normalized)) return true;
+    if (findPoolSession(db, normalized)) return true;
+    const rawBase = localPart.split('+')[0].replace(/\./g, '');
+    const known = db.prepare('SELECT DISTINCT account FROM gmail_aliases').all().map(r => String(r.account || '').toLowerCase());
+    return known.some(a => {
+      const b = a.split('@')[0].replace(/\./g, '');
+      return b === rawBase && !EMAILMUX_DEAD_GMAIL_BASES.has(b) && !TEMPTF_DEAD_GMAIL_BASES.has(`${b}@gmail.com`);
+    });
+  }
+  if (EXTERNAL_POOL_DOMAINS.includes(domainPart)) {
+    const sess = findExternalSession(db, normalized);
+    if (sess && !isDeadExternalBase(domainPart, sess.base_account)) return true;
+    const plusSplit = localPart.split('+');
+    if (plusSplit.length > 1 && plusSplit[1]) {
+      const rawBase = plusSplit[0].replace(/\./g, '');
+      const rows = db.prepare('SELECT DISTINCT base_account, provider FROM external_pool_sessions WHERE domain = ?').all(domainPart);
+      const matched = rows.find(r => !isDeadExternalBase(domainPart, r.base_account) && String(r.base_account || '').split('@')[0].replace(/\./g, '') === rawBase);
+      if (matched) {
+        saveExternalSession(db, { address: normalized, provider: matched.provider, domain: domainPart, baseAccount: matched.base_account });
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+async function handleInboxRoute(req, res, lang = null) {
+  const user = req.query.u || req.query.user;
+  const domain = req.query.d || req.query.domain;
+  const rawAddress = req.query.address || req.query.mailbox || (req.params && req.params.address);
+
+  let email = '';
+  if (user && domain) {
+    email = `${user}@${domain}`;
+  } else if (rawAddress) {
+    email = rawAddress;
+  }
+
+  const baseInbox = lang && lang !== 'en' ? `/${lang}/inbox` : '/inbox';
+  if (!email || !email.includes('@')) {
+    const fnList = ['adi','aditya','agatha','agung','ahmad','aisyah','akbar','alex','alfian','alif','alina','alvin','alya','amanda','amelia','amira','andhika','andi','andrew','angga','anisa','anita','anna','anthony','ardhi','ari','arif','arjun','arman','arya','aulia','austin','ayu','azka','bagas','bagus','bayu','bella','bima','bintang','brandon','brian','budi','cahya','caleb','camila','chandra','chloe','citra','claire','clara','daniel','danish','david','dedi','dennis','devi','dewi','dika','dimas','dina','dinda','dylan','eka','elena','elisa','emily','emma','eric','erika','erlangga','ethan','evan','fachri','fadil','fahmi','fajar','farah','farhan','fatimah','fauzan','felix','fikri','fiona','fitri','galang','galih','ghani','gita','grace','haikal','hana','hanif','haris','hasan','hendra','henry','hugo','ibrahim','ikhsan','ilham','indah','indra','intan','iqbal','irfan','ivan','jacob','jason','jasmine','jihan','jordan','joshua','julia','julian','justin','kamila','karina','kartika','keisha','kelvin','kenji','kevin','khalid','kiara','krisna','laras','laura','leo','leon','liam','liana','linda','lucas','lukman','luna','luthfi','mahendra','malik','marcus','mario','mason','maulana','maya','melati','mia','michael','mira','mutiara','nabila','nadia','nadine','nafis','naila','nanda','nathan','naufal','nayla','nicole','nina','nisa','noah','nova','nurul','oliver','olivia','omar','oscar','owen','pandu','prabu','pratama','putra','putri','rachel','raditya','rafael','rafi','rahma','rahmat','raka','rama','randi','rani','ratna','rayhan','regina','rehan','renata','reza','rian','ridho','ridwan','rifki','rina','rio','riska','rizal','rizki','rizky','robert','rohan','ruben','rudi','ryan','sabrina','salma','samuel','sandra','santi','sarah','satria','sean','sekar','shafa','shania','sheila','shinta','silvi','sinta','sofia','sophia','steven','sultan','surya','syahrul','syifa','tania','tasya','taufik','teguh','tiara','tommy','tri','tyas','umar','vera','victor','viona','wahyu','widya','wulan','yasmin','yoga','yuda','yulia','yuna','yunita','yusuf','zack','zahra','zaki','zidan','zoe'];
+    const lnList = ['pratama','lestari','santoso','wijaya','saputra','saputri','morgan','carter','hidayat','wilson','nugroho','nugraha','hakim','brooks','utami','kusuma','parker','setiawan','wibowo','wibisono','widodo','hardianto','hartono','haryanto','firmansyah','ramadhan','ramadhani','maulana','mahendra','permadi','permana','permata','prabowo','pradana','pramono','prasetyo','prayoga','purnama','purnomo','purwanto','gunawan','kurniawan','darmawan','sanjaya','susanto','susilo','sutrisno','suwarno','sudrajat','subekti','subagio','sugiharto','syahputra','syarif','iskandar','siregar','lubis','nasution','harahap','batubara','tanjung','panjaitan','simanjuntak','sihombing','hutabarat','marpaung','sinaga','manurung','pangestu','atmojo','wardana','wulandari','handayani','rahmawati','rahayu','oktaviani','novita','anggraeni','anggara','anugrah','ardiansyah','arifin','azhari','budiman','cahyono','efendi','fadhil','halim','hamzah','hasanah','husein','ibrahim','ismail','kencana','khalid','mahardika','mansur','mulyadi','nurdin','nurhadi','pambudi','ridwan','sulaiman','wirawan','zakaria','anderson','bailey','baker','bennett','campbell','clark','cooper','davis','edwards','evans','foster','garcia','harris','hill','howard','hughes','jackson','james','johnson','jones','kelly','king','lewis','lopez','martin','miller','mitchell','moore','morris','murphy','nelson','oliver','phillips','reed','roberts','robinson','rodriguez','rogers','ross','scott','smith','stewart','taylor','thomas','thompson','turner','walker','ward','watson','white','williams','young'];
+    const fn = fnList[crypto.randomInt(fnList.length)];
+    const ln = lnList[crypto.randomInt(lnList.length)];
+    const rndLocal = `${fn}.${ln}${crypto.randomInt(10, 999)}`;
+    return res.redirect(`${baseInbox}?u=${rndLocal}&d=neverla.web.id`);
+  }
+
+  const normalized = normalizeEmail(email);
+  const [localPart, domainPart] = normalized.split('@');
+  if ((domainPart === 'gmail.com' || domainPart === 'googlemail.com' || EXTERNAL_POOL_DOMAINS.includes(domainPart)) && !isBackedPoolAddress(normalized)) {
+    try {
+      const resolved = await resolveOrAllocatePoolAddress({
+        domain: domainPart,
+        custom: localPart === 'demo' ? '' : localPart,
+      });
+      if (resolved && resolved.address && resolved.address !== normalized) {
+        const [ru, rd] = resolved.address.split('@');
+        return res.redirect(`${baseInbox}?u=${encodeURIComponent(ru)}&d=${encodeURIComponent(rd)}`);
+      }
+    } catch (err) {
+      console.error('[inbox] pool resolve failed:', err.message);
+    }
+  }
+  const alias = getAliasForAddress(normalized);
+
+  let rendered = getInboxActiveTemplate(domainPart)
+    .replace(/\{\{ADDRESS\}\}/g, normalized)
+    .replace(/\{\{DOMAIN\}\}/g, domainPart)
+    .replace(/\{\{ALIAS\}\}/g, alias || normalized)
+    .replace(/\{\{LOCAL\}\}/g, localPart)
+    .replace(/data-address="[^"]*"/g, `data-address="${normalized}"`)
+    .replace(/data-domain="[^"]*"/g, `data-domain="${domainPart}"`)
+    .replace(/data-address-text>([^<]*)<\/span>/g, `data-address-text>${normalized}</span>`)
+    .replace(/<p class="ibx-mini-addr">[^<]*<\/p>/g, `<p class="ibx-mini-addr">${normalized}</p>`)
+    .replace(/<title>[^<]*<\/title>/g, `<title>${normalized} — inbox — Neverla Mail</title>`)
+    .replace(/data-alias-text>[^<]*<\/code>/g, `data-alias-text>${alias}</code>`)
+    .replace(/data-copy-text="[^"]*"/g, `data-copy-text="${alias}"`)
+    .replace(/<strong>[^<]*<\/strong> is a public domain/g, `<strong>${domainPart}</strong> is a public domain`)
+    .replace(/Send anything to <code>[^<]*<\/code>/g, `Send anything to <code>${normalized}</code>`)
+    .replace(/id="gm-user" data-user\s+value="[^"]*"/g, `id="gm-user" data-user value="${localPart}"`)
+    .replace(/data-domain="[^"]*"/g, `data-domain="${domainPart}" data-local-mx="${LOCAL_HOSTED_DOMAINS.has(domainPart) ? '1' : '0'}"`);
+
+  if (lang && lang !== 'en') {
+    rendered = applyLocalization(rendered, lang);
+  }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.send(rendered);
+}
 app.get(['/:lang', '/:lang/*'], (req, res, next) => {
   const lang = req.params.lang;
   if (!GM_LOCALES.includes(lang)) return next();
+  let p = req.path.slice(('/' + lang).length) || '/';
+  if (p === '/inbox' || p.startsWith('/inbox/')) {
+    if (p.startsWith('/inbox/')) {
+      const addr = decodeURIComponent(p.slice('/inbox/'.length));
+      if (addr.includes('@')) {
+        const [u, d] = addr.split('@');
+        return res.redirect(`/${lang}/inbox?u=${encodeURIComponent(u)}&d=${encodeURIComponent(d)}`);
+      }
+    }
+    return handleInboxRoute(req, res, lang);
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  let p = req.path.slice(('/' + lang).length) || '/';
   if (p.endsWith('/')) p += 'index.html';
   let file = gmResolvePage(p);
   if (!file) {
@@ -677,49 +929,7 @@ app.get('/', (req, res) => {
 });
 
 // Mailbox Inbox page
-app.get('/inbox', (req, res) => {
-  const user = req.query.u || req.query.user;
-  const domain = req.query.d || req.query.domain;
-  const rawAddress = req.query.address || req.query.mailbox;
-
-  let email = '';
-  if (user && domain) {
-    email = `${user}@${domain}`;
-  } else if (rawAddress) {
-    email = rawAddress;
-  }
-
-  // If no address specified, auto-allocate a ready live address instead of raw {{ADDRESS}} placeholders
-  if (!email || !email.includes('@')) {
-    const rndLocal = 'nv' + crypto.randomBytes(4).toString('hex');
-    return res.redirect(`/inbox?u=${rndLocal}&d=neverla.web.id`);
-  }
-
-  const normalized = normalizeEmail(email);
-  const [localPart, domainPart] = normalized.split('@');
-  const alias = getAliasForAddress(normalized);
-
-  // Render active mailbox template
-  let rendered = getInboxActiveTemplate()
-    .replace(/\{\{ADDRESS\}\}/g, normalized)
-    .replace(/\{\{DOMAIN\}\}/g, domainPart)
-    .replace(/\{\{ALIAS\}\}/g, alias || normalized)
-    .replace(/\{\{LOCAL\}\}/g, localPart)
-    .replace(/data-address="[^"]*"/g, `data-address="${normalized}"`)
-    .replace(/data-domain="[^"]*"/g, `data-domain="${domainPart}"`)
-    .replace(/data-address-text>([^<]*)<\/span>/g, `data-address-text>${normalized}</span>`)
-    .replace(/<p class="ibx-mini-addr">[^<]*<\/p>/g, `<p class="ibx-mini-addr">${normalized}</p>`)
-    .replace(/<title>[^<]*<\/title>/g, `<title>${normalized} — inbox — Neverla Mail</title>`)
-    .replace(/data-alias-text>[^<]*<\/code>/g, `data-alias-text>${alias}</code>`)
-    .replace(/data-copy-text="[^"]*"/g, `data-copy-text="${alias}"`)
-    .replace(/<strong>[^<]*<\/strong> is a public domain/g, `<strong>${domainPart}</strong> is a public domain`)
-    .replace(/Send anything to <code>[^<]*<\/code>/g, `Send anything to <code>${normalized}</code>`)
-    .replace(/id="gm-user" data-user\s+value="[^"]*"/g, `id="gm-user" data-user value="${localPart}"`);
-
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.send(rendered);
-});
+app.get('/inbox', (req, res) => handleInboxRoute(req, res, null));
 
 // Direct address URL route: /inbox/test@mail.neverla.web.id
 app.get('/inbox/:address', (req, res) => {
@@ -736,7 +946,11 @@ app.get('/docs', (req, res) => res.sendFile(path.join(__dirname, 'public', 'docs
 app.get('/docs/api', (req, res) => res.sendFile(path.join(__dirname, 'public', 'docs-api.html')));
 app.get('/docs/quickstart', (req, res) => res.sendFile(path.join(__dirname, 'public', 'docs-quickstart.html')));
 app.get('/about', (req, res) => res.sendFile(path.join(__dirname, 'public', 'about.html')));
-app.get(['/gmail', '/gmail/'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'gmail.html')));
+app.get(['/gmail', '/gmail/'], (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.send(injectDomainOptions(fs.readFileSync(path.join(__dirname, 'public', 'gmail.html'), 'utf-8'), 'gmail.com'));
+});
 app.get('/domains', (req, res) => res.sendFile(path.join(__dirname, 'public', 'domains.html')));
 app.get('/pricing', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pricing.html')));
 app.get('/openapi.json', (req, res) => res.sendFile(path.join(__dirname, 'public', 'openapi.json')));
@@ -826,6 +1040,7 @@ apiRouter.get('/domains', (req, res) => {
   res.json({
     public: PUBLIC_DOMAINS,
     gmail: { provider: 'gmail', connected: gmailListAccounts(db).length, aliases: 'POST /api/v1/gmail/new', live_imap: true },
+    external_pools: externalPoolStatus(db),
     retention_days: 5,
     max_attachment: '5 MB',
     blocklisted: true,
@@ -922,18 +1137,15 @@ apiRouter.get('/mailbox', async (req, res) => {
   const alias = getAliasForAddress(normalized);
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || '50', 10)));
 
-  // Pull live IMAP / tempgmails / GrabMail / Mail.tm into SQLite BEFORE reading
+  // Pull live IMAP / multi-pool Gmail / GrabMail / Mail.tm into SQLite BEFORE reading
   if (isGmailAddress(normalized)) {
-    if (gmailHasAccount(db, normalized)) {
-      try { await gmailSyncInbox(db, dataDir, normalized, { limit: 25, sinceDays: 7, onStored: publishStored }); }
+    if (gmailHasAccount(db, normalized) || String(req.query.sync || '1') !== '0') {
+      try { await syncGmailMailbox(db, dataDir, normalized, { limit: 25, sinceDays: 7, onStored: publishStored }); }
       catch (e) { console.error('[gmail] mailbox sync failed:', e.message); }
-    } else if (String(req.query.sync || '1') !== '0') {
-      try { await fetchTempGmailsMailbox(db, normalized, publishStored); }
-      catch (e) { console.error('[tempgmails] mailbox sync failed:', e.message); }
     }
   } else if (String(req.query.sync || '1') !== '0') {
     const domPart = normalized.split('@')[1] || '';
-    if (GRABMAIL_OFFICIAL_DOMAINS.includes(domPart) || GUERRILLA_DOMAINS.includes(domPart) || MAILTM_DOMAINS.includes(domPart) || VERZ_DOMAINS.includes(domPart)) {
+    if (GRABMAIL_OFFICIAL_DOMAINS.includes(domPart) || GUERRILLA_DOMAINS.includes(domPart) || MAILTM_DOMAINS.includes(domPart) || VERZ_DOMAINS.includes(domPart) || EXTERNAL_POOL_DOMAINS.includes(domPart) || TEMPMAILPLUS_DOMAINS.includes(domPart)) {
       try { await syncUpstreamProviderMailbox(normalized); }
       catch (e) { console.error('[upstream] mailbox sync failed:', e.message); }
     }
@@ -966,11 +1178,14 @@ apiRouter.get('/mailbox', async (req, res) => {
       attCount = 0;
     }
     const cat = classifyGmailCategory({ from: r.from_email, subject: r.subject, text: r.text || '' });
+    const cleanPreview = String(r.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const previewStr = r.otp ? (`OTP: ${r.otp}` + (cleanPreview ? ` · ${cleanPreview}` : '')) : cleanPreview;
     return {
       id: r.id,
       from: gmailMaskSender(db, r.from_email),
       from_name: r.from_name,
       subject: r.subject,
+      preview: previewStr,
       date: r.date,
       seen: Boolean(r.seen),
       attachments: attCount,
@@ -991,7 +1206,9 @@ apiRouter.get('/mailbox', async (req, res) => {
       if (upstream && Array.isArray(upstream.messages) && upstream.messages.length > 0) {
         const localIds = new Set(messages.map(m => m.id));
         for (const um of upstream.messages) {
-          if (!localIds.has(um.id)) messages.push(um);
+          if (!localIds.has(um.id)) {
+            messages.push({ ...um, otp: um.otp || extractOtp({ subject: um.subject || '', text: um.text || '', html: um.html || '' }).otp || null });
+          }
         }
       }
     } catch (e) {
@@ -1006,7 +1223,9 @@ apiRouter.get('/mailbox', async (req, res) => {
       if (Array.isArray(mtmMessages) && mtmMessages.length > 0) {
         const localIds = new Set(messages.map(m => m.id));
         for (const mm of mtmMessages) {
-          if (!localIds.has(mm.id)) messages.push(mm);
+          if (!localIds.has(mm.id)) {
+            messages.push({ ...mm, otp: mm.otp || extractOtp({ subject: mm.subject || '', text: mm.text || '', html: mm.html || '' }).otp || null });
+          }
         }
       }
     } catch (e) {
@@ -1208,18 +1427,15 @@ apiRouter.get('/otp', async (req, res) => {
   const domPart = address.split('@')[1] || '';
   const gmailLive = isGmailAddress(address) && gmailHasAccount(db, address);
   const gmailPool = isGmailAddress(address) && !gmailLive;
-  const upstreamLive = GRABMAIL_OFFICIAL_DOMAINS.includes(domPart) || GUERRILLA_DOMAINS.includes(domPart) || MAILTM_DOMAINS.includes(domPart) || VERZ_DOMAINS.includes(domPart);
+  const upstreamLive = GRABMAIL_OFFICIAL_DOMAINS.includes(domPart) || GUERRILLA_DOMAINS.includes(domPart) || MAILTM_DOMAINS.includes(domPart) || VERZ_DOMAINS.includes(domPart) || EXTERNAL_POOL_DOMAINS.includes(domPart) || TEMPMAILPLUS_DOMAINS.includes(domPart);
   let gmailLastPull = 0;
   const gmailPull = async () => {
     if (!gmailLive && !gmailPool && !upstreamLive) return;
     if (Date.now() - gmailLastPull < 2500) return;
     gmailLastPull = Date.now();
-    if (gmailLive) {
-      try { await gmailSyncInbox(db, dataDir, address, { limit: 15, sinceDays: 2, onStored: publishStored }); }
+    if (gmailLive || gmailPool) {
+      try { await syncGmailMailbox(db, dataDir, address, { limit: 15, sinceDays: 2, onStored: publishStored }); }
       catch (e) { console.error('[gmail] otp sync failed:', e.message); }
-    } else if (gmailPool) {
-      try { await fetchTempGmailsMailbox(db, address, publishStored); }
-      catch (e) { console.error('[tempgmails] otp sync failed:', e.message); }
     } else if (upstreamLive) {
       try { await syncUpstreamProviderMailbox(address); }
       catch (e) { console.error('[upstream] otp sync failed:', e.message); }
@@ -1229,7 +1445,7 @@ apiRouter.get('/otp', async (req, res) => {
 
   const scan = () => {
     const mbWhere = mailboxWhereClause(address);
-    let q = `SELECT id, from_email, from_name, subject, date, text, html, otp, created_at FROM messages WHERE ${mbWhere.sql}`;
+    let q = `SELECT id, from_email, from_name, subject, date, text, html, otp, created_at, seen FROM messages WHERE ${mbWhere.sql}`;
     const params = [...mbWhere.params];
     if (since) { q += ` AND created_at >= ?`; params.push(since); }
     q += ` ORDER BY created_at DESC LIMIT 25`;
@@ -1254,23 +1470,28 @@ apiRouter.get('/otp', async (req, res) => {
   };
 
   const startedAt = Date.now();
-  // Accuracy: when waiting, prefer a message that arrives AFTER the request started.
-  // If nothing newer shows up before the deadline, fall back to the newest stored
-  // message but flag the response as stale.
+  const nowSecStart = Math.floor(startedAt / 1000);
   const first = waitMs > 0 ? scan() : null;
+  const freshSinceMatch = Boolean(first && since > 0 && first.row.created_at >= since);
+  const freshRecentUnseen = Boolean(first && !since && !first.row.seen && (nowSecStart - first.row.created_at) <= 10);
+  const baselineId = first ? first.row.id : null;
   const baselineTs = first ? first.row.created_at : 0;
-  let hit = waitMs > 0 ? null : scan();
+  let hit = (waitMs <= 0 || freshSinceMatch || freshRecentUnseen) ? (waitMs <= 0 ? scan() : first) : null;
   let stale = false;
-  while (waitMs > 0 && Date.now() - startedAt < waitMs) {
-    await new Promise(r => setTimeout(r, 1000));
-    await gmailPull();
-    const h = scan();
-    if (h && (!hit || h.row.created_at > hit.row.created_at)) hit = h;
-    if (hit && hit.row.created_at > baselineTs) break;
-  }
-  if (waitMs > 0 && (!hit || hit.row.created_at <= baselineTs)) {
-    hit = first;
-    stale = true;
+  if (waitMs > 0 && !hit) {
+    while (Date.now() - startedAt < waitMs) {
+      await new Promise(r => setTimeout(r, 1000));
+      await gmailPull();
+      const h = scan();
+      if (h && (h.row.id !== baselineId || h.row.created_at > baselineTs)) {
+        hit = h;
+        break;
+      }
+    }
+    if (!hit && first) {
+      hit = first;
+      stale = true;
+    }
   }
 
   if (!hit) {
@@ -1322,7 +1543,9 @@ async function handleSendOtp(req, res, forceVerify = false) {
   const ttlMinutes = parseInt(req.query.ttl_minutes || (req.body && req.body.ttl_minutes) || '10', 10) || 10;
   const customVerifyLink = req.query.verify_link || (req.body && req.body.verify_link) || null;
   const verifyLink = customVerifyLink || (LOCAL_HOSTED_DOMAINS.has(targetDomain) ? `https://neverla.web.id/inbox?address=${encodeURIComponent(targetNormalized)}&verify_otp=${encodeURIComponent(code)}` : null);
-  const plainSubject = `${service} verification code: ${code}`;
+  const plainSubject = targetDomain === 'icloud.com'
+    ? `${service} - OTP ${code}`
+    : `${service} verification code: ${code}`;
   const linkTextLine = verifyLink ? `\nVerify link: ${verifyLink}\n` : '\n';
   const linkHtmlBlock = verifyLink ? `<p style="text-align:center;margin:16px 0;"><a href="${verifyLink}" style="display:inline-block;padding:10px 20px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Verify Email</a></p>` : '';
   const plainText = `Hello,\n\nYour ${service} one-time verification code is: ${code}\n\nThis code expires in ${ttlMinutes} minutes. Never share this code with anyone.${linkTextLine}\nRegards,\n${service} Team`;
@@ -1341,22 +1564,24 @@ async function handleSendOtp(req, res, forceVerify = false) {
   const storeCopy = String(req.query.store || (req.body && req.body.store) || '') === '1';
   const verifyDelivery = forceVerify || String(req.query.verify || (req.body && req.body.verify) || '') === '1' || req.body?.verify === true;
   const reveal = req.query.reveal === '1' || String(req.body?.reveal || '') === '1' || req.body?.reveal === true || req.get('x-ingest-secret') === INGEST_SECRET || verifyDelivery;
-  const defaultWaitSec = isExternalDomain ? 25 : 10;
+  const isSlowExt = ['outlook.com', 'hotmail.com', 'icloud.com'].includes(targetDomain);
+  const defaultWaitSec = isSlowExt ? 60 : (isExternalDomain ? 45 : 10);
   const waitParamSec = parseFloat(req.query.wait || (req.body && req.body.wait) || String(defaultWaitSec));
-  const maxWaitMs = Math.min(45000, Math.max(3000, (Number.isFinite(waitParamSec) ? waitParamSec : defaultWaitSec) * 1000));
+  const maxWaitMs = Math.min(75000, Math.max(3000, (Number.isFinite(waitParamSec) ? waitParamSec : defaultWaitSec) * 1000));
 
   async function verifyInLocalInbox(afterSec, limitWaitMs = maxWaitMs) {
     const deadline = Date.now() + limitWaitMs;
     const pollGap = isExternalDomain ? 1500 : 150;
-    let lastSyncMs = 0;
+    const isEmailMuxDom = targetDomain === 'icloud.com';
+    const syncGapMs = isEmailMuxDom ? 3500 : 2000;
+    let lastSyncMs = isEmailMuxDom ? (Date.now() - 1500) : 0;
     while (Date.now() < deadline) {
       const nowMs = Date.now();
-      if (nowMs - lastSyncMs >= 2000) {
+      if (nowMs - lastSyncMs >= syncGapMs) {
         lastSyncMs = nowMs;
         if (isGmailAddress(targetNormalized)) {
-          if (gmailHasAccount(db, targetNormalized)) { try { await gmailSyncInbox(db, dataDir, targetNormalized, { limit: 10, sinceDays: 1, onStored: publishStored }); } catch {} }
-          else { try { await fetchTempGmailsMailbox(db, targetNormalized, publishStored); } catch {} }
-        } else if (GRABMAIL_OFFICIAL_DOMAINS.includes(targetDomain) || MAILTM_DOMAINS.includes(targetDomain)) {
+          try { await syncGmailMailbox(db, dataDir, targetNormalized, { limit: 10, sinceDays: 1, onStored: publishStored }); } catch {}
+        } else if (GRABMAIL_OFFICIAL_DOMAINS.includes(targetDomain) || GUERRILLA_DOMAINS.includes(targetDomain) || MAILTM_DOMAINS.includes(targetDomain) || VERZ_DOMAINS.includes(targetDomain) || EXTERNAL_POOL_DOMAINS.includes(targetDomain) || TEMPMAILPLUS_DOMAINS.includes(targetDomain)) {
           try { await syncUpstreamProviderMailbox(targetNormalized); } catch {}
         }
       }
@@ -1383,26 +1608,34 @@ async function handleSendOtp(req, res, forceVerify = false) {
     return { verified: false, extracted_otp: null, exact_match: false };
   }
 
-  const sendStartedSec = Math.floor(Date.now() / 1000) - 30;
+  const sendStartedSec = Math.floor(Date.now() / 1000) - 60;
   let transportUsed = null;
   let outInfo = null;
   let senderUsed = null;
   let stored = null;
   const forceGmail = String(req.query.transport || req.body?.transport || '').toLowerCase() === 'gmail';
+  const localRaw = req.query.local !== undefined ? req.query.local : req.body?.local;
+  const localFlag = localRaw === undefined || localRaw === null || localRaw === '' ? null : String(localRaw);
 
   try {
-    if (!forceGmail && LOCAL_HOSTED_DOMAINS.has(targetDomain) && String(req.query.local || '1') !== '0') {
+    if (MAILTM_DOMAINS.includes(targetDomain)) {
+      const mtmTok = await getMailTmToken(targetNormalized);
+      if (!mtmTok) {
+        return res.status(400).json({ ok: false, delivered: false, error: 'mailtm_invalid_or_used', message: 'Username pada euploading.com tidak valid atau sudah terpakai di upstream Mail.tm. Klik Random untuk alamat baru.' });
+      }
+    }
+    if (!forceGmail && LOCAL_HOSTED_DOMAINS.has(targetDomain) && (localFlag ?? '1') !== '0') {
       transportUsed = 'local-smtp-mx';
       senderUsed = fromAddr || `otp-noreply@${targetDomain}`;
       outInfo = await sendViaLocalSmtp({ from: senderUsed, to: targetNormalized, subject, text, html, fromName });
-    } else if (relayConfigured() && String(req.query.local || '') !== '1' && !forceGmail) {
+    } else if (relayConfigured() && localFlag !== '1' && !forceGmail) {
       transportUsed = 'relay';
       senderUsed = relayInfo().from;
       outInfo = await sendMail({ to: targetNormalized, subject, text, html, fromName });
       if (storeCopy) stored = saveEmail({ to: targetNormalized, from: senderUsed, fromName, subject, text, html });
     } else {
       const gmailAccounts = gmailListAccounts(db).filter(a => a.status === 'active');
-      if (gmailAccounts.length && String(req.query.local || '') !== '1') {
+      if (gmailAccounts.length && localFlag !== '1') {
         transportUsed = 'gmail-relay';
         const gOut = await sendFromGmail(db, dataDir, {
           from: gmailAccounts[0].address,
@@ -1416,7 +1649,7 @@ async function handleSendOtp(req, res, forceVerify = false) {
         outInfo = { messageId: gOut.message_id, accepted: gOut.accepted, rejected: gOut.rejected, response: gOut.response };
         senderUsed = gmailMaskSender(db, gOut.from);
         if (storeCopy) stored = saveEmail({ to: targetNormalized, from: senderUsed, fromName, subject, text, html });
-      } else if (LOCAL_HOSTED_DOMAINS.has(targetDomain) && String(req.query.local || '1') !== '0') {
+      } else if (LOCAL_HOSTED_DOMAINS.has(targetDomain) && (localFlag ?? '1') !== '0') {
         transportUsed = 'local-smtp-mx';
         senderUsed = fromAddr || `otp-noreply@${targetDomain}`;
         outInfo = await sendViaLocalSmtp({ from: senderUsed, to: targetNormalized, subject, text, html, fromName });
@@ -1514,6 +1747,99 @@ apiRouter.delete('/gmail/accounts/:id', (req, res) => {
   res.status(removed ? 200 : 404).json({ ok: removed, removed });
 });
 
+const POOL_PREFETCH = {
+  'gmail.com': [],
+  'googlemail.com': [],
+  'outlook.com': [],
+  'hotmail.com': [],
+  'icloud.com': [],
+};
+const POOL_PREFETCH_TARGET = 6;
+const _prefetchBusy = new Set();
+
+async function fillOnePrefetch(dom) {
+  const q = POOL_PREFETCH[dom];
+  if (!q || q.length >= POOL_PREFETCH_TARGET) return;
+  const exclude = q.map(x => x.address).join(',');
+  if (dom === 'gmail.com' || dom === 'googlemail.com') {
+    const formatted = await allocatePoolAddress(db, { style: 'pool', domain: dom, exclude, onStored: publishStored });
+    if (formatted?.address && !q.some(x => x.address === formatted.address)) {
+      q.push({
+        ok: true,
+        address: formatted.address,
+        canonical: formatted.canonical,
+        style: formatted.style,
+        domain: formatted.domain,
+        provider: formatted.provider || 'tempgmails-pool',
+        live: true,
+        dot_variations: formatted.dot_variations,
+        inbox_url: `/inbox?address=${encodeURIComponent(formatted.address)}`,
+        note: `Live ${dom} pool address (OTP-ready).`,
+        _ts: Date.now()
+      });
+    }
+  } else {
+    const out = await allocateExternalPoolAddress(db, { domain: dom, exclude });
+    if (out?.address && !q.some(x => x.address === out.address)) {
+      q.push({
+        ok: true,
+        address: out.address,
+        canonical: out.canonical || out.base_account,
+        domain: out.domain,
+        provider: out.provider,
+        live: true,
+        inbox_url: `/inbox?address=${encodeURIComponent(out.address)}`,
+        note: `Live ${dom} pool address (OTP-ready).`,
+        _ts: Date.now()
+      });
+    }
+  }
+}
+
+function schedulePrefetch(dom, count = 2) {
+  if (!POOL_PREFETCH[dom] || _prefetchBusy.has(dom)) return;
+  _prefetchBusy.add(dom);
+  (async () => {
+    try {
+      for (let i = 0; i < count; i++) {
+        if (POOL_PREFETCH[dom].length >= POOL_PREFETCH_TARGET) break;
+        await fillOnePrefetch(dom).catch(() => {});
+      }
+    } finally {
+      _prefetchBusy.delete(dom);
+    }
+  })();
+}
+
+function takePrefetchedPool(dom, exclude = '') {
+  const q = POOL_PREFETCH[dom];
+  if (!q || !q.length) {
+    schedulePrefetch(dom, 3);
+    return null;
+  }
+  const now = Date.now();
+  while (q.length && (now - q[0]._ts > 20 * 60 * 1000)) q.shift();
+  const excl = new Set(String(exclude || '').split(',').map(x => normalizeEmail(x)).filter(Boolean));
+  const idx = q.findIndex(item => !excl.has(normalizeEmail(item.address)));
+  if (idx === -1) {
+    schedulePrefetch(dom, 3);
+    return null;
+  }
+  const [picked] = q.splice(idx, 1);
+  schedulePrefetch(dom, 2);
+  const { _ts, ...clean } = picked;
+  return clean;
+}
+
+setTimeout(() => {
+  for (const d of Object.keys(POOL_PREFETCH)) schedulePrefetch(d, 4);
+}, 1500).unref?.();
+setInterval(() => {
+  for (const d of Object.keys(POOL_PREFETCH)) {
+    if (POOL_PREFETCH[d].length < 4) schedulePrefetch(d, 2);
+  }
+}, 45000).unref?.();
+
 // GET & POST /api/v1/gmail/new  { account?, style?: plus|dot|both|pool, domain?: gmail.com|googlemail.com, exclude? }
 const gmailNewHandler = async (req, res) => {
   const body = req.body || {};
@@ -1549,30 +1875,30 @@ const gmailNewHandler = async (req, res) => {
     }
   }
 
-  // Public Temp Gmail Pool (with Dot-Trick, Plus-Address, Dot+Plus, and @googlemail.com support)
+  // Public Multi-Pool Temp Gmail (tempgmails + gmailgenerator + gtempmail + ghostinbox + temptf + emailmux)
   try {
-    let baseAddr = '';
-    if (style !== 'pool' && baseParam && isGmailAddress(baseParam) && !gmailIsInternal(db, baseParam)) {
-      baseAddr = canonicalGmail(baseParam);
-    } else {
-      const pool = await fetchTempGmailsRandom(exclude, db);
-      baseAddr = pool.address;
-      if (Array.isArray(pool.rawMessages) && pool.rawMessages.length) {
-        await fetchTempGmailsMailbox(db, pool.address, publishStored);
+    if (style === 'pool' && !baseParam) {
+      const fast = takePrefetchedPool(domain, exclude);
+      if (fast) {
+        return res.json({
+          ...fast,
+          inbox_url: `/gmail?address=${encodeURIComponent(fast.address)}`,
+          note: 'Multi-Pool Temp Gmail aktif (Dot-Trick, +Tag, @googlemail.com & SSE Delivery Stream).'
+        });
       }
     }
-    const formatted = gmailFormatPoolAlias(baseAddr, { style, domain });
+    const formatted = await allocatePoolAddress(db, { style, domain, exclude, base: baseParam, onStored: publishStored });
     return res.json({
       ok: true,
       address: formatted.address,
       canonical: formatted.canonical,
       style: formatted.style,
       domain: formatted.domain,
-      provider: 'tempgmails-pool',
+      provider: formatted.provider || 'tempgmails-pool',
       live: true,
       dot_variations: formatted.dot_variations,
       inbox_url: `/gmail?address=${encodeURIComponent(formatted.address)}`,
-      note: 'Temp Gmail Pool aktif (Dot-Trick, +Tag, @googlemail.com & SSE Delivery Stream).'
+      note: 'Multi-Pool Temp Gmail aktif (Dot-Trick, +Tag, @googlemail.com & SSE Delivery Stream).'
     });
   } catch (err) {
     return res.status(502).json({
@@ -1584,6 +1910,178 @@ const gmailNewHandler = async (req, res) => {
 };
 apiRouter.post('/gmail/new', gmailNewHandler);
 apiRouter.get('/gmail/new', gmailNewHandler);
+
+async function resolveOrAllocatePoolAddress({ domain = 'gmail.com', custom = '', exclude = '' } = {}) {
+  const dom = String(domain || 'gmail.com').trim().toLowerCase();
+  const customRaw = String(custom || '').trim().toLowerCase();
+  const customLocal = customRaw.split('@')[0].replace(/[^a-z0-9._+-]/g, '');
+
+  if (dom === 'gmail.com' || dom === 'googlemail.com') {
+    if (customLocal && customLocal !== 'demo') {
+      const plusSplit = customLocal.split('+');
+      const rawBase = plusSplit[0].replace(/\./g, '');
+      const knownAccounts = db.prepare('SELECT DISTINCT account FROM gmail_aliases').all()
+        .map(r => String(r.account || '').toLowerCase())
+        .filter(a => {
+          const b = a.split('@')[0].replace(/\./g, '');
+          return a && !EMAILMUX_DEAD_GMAIL_BASES.has(b) && !TEMPTF_DEAD_GMAIL_BASES.has(`${b}@gmail.com`);
+        });
+      const nonTgm = new Set(db.prepare('SELECT DISTINCT canonical FROM gmail_pool_sessions').all().map(x => canonicalGmail(x.canonical)));
+      const tgmBases = knownAccounts.filter(a => a && !nonTgm.has(canonicalGmail(a)) && !gmailIsInternal(db, a));
+      const matchedBase = knownAccounts.find(a => a.split('@')[0].replace(/\./g, '') === rawBase);
+      if (matchedBase) {
+        const directAddr = `${customLocal}@${dom}`;
+        return {
+          ok: true,
+          address: directAddr,
+          canonical: canonicalGmail(directAddr),
+          domain: dom,
+          provider: nonTgm.has(canonicalGmail(matchedBase)) ? 'pool-session' : 'tempgmails-pool',
+          custom_mode: 'direct',
+          live: true,
+          inbox_url: `/inbox?address=${encodeURIComponent(directAddr)}`,
+          note: `Live custom ${dom} address (OTP-ready).`
+        };
+      }
+      const cleanTag = customLocal.replace(/[^a-z0-9._-]/g, '').replace(/^[._-]+|[._-]+$/g, '').slice(0, 24) || 'custom';
+      const provenSet = new Set(db.prepare("SELECT DISTINCT canonical FROM messages WHERE canonical IS NOT NULL AND from_email NOT LIKE '%mailer-daemon%'").all().map(r => String(r.canonical || '').toLowerCase()));
+      const liveTgmBases = tgmBases.filter(a => provenSet.has(canonicalGmail(a)));
+      const pickList = liveTgmBases.length ? liveTgmBases : tgmBases;
+      let baseAddr = pickList.length ? pickList[Math.floor(Math.random() * pickList.length)] : null;
+      if (!baseAddr) {
+        const alloc = await allocatePoolAddress(db, { style: 'pool', domain: dom, exclude, onStored: publishStored });
+        baseAddr = alloc.canonical || alloc.address;
+      }
+      const baseLocal = baseAddr.split('@')[0].replace(/\./g, '');
+      const finalAddr = `${baseLocal}+${cleanTag}@${dom}`;
+      return {
+        ok: true,
+        address: finalAddr,
+        canonical: canonicalGmail(finalAddr),
+        domain: dom,
+        provider: 'tempgmails-pool',
+        custom_mode: 'plus-on-live-base',
+        live: true,
+        inbox_url: `/inbox?address=${encodeURIComponent(finalAddr)}`,
+        note: `Live custom ${dom} address backed by real pool (OTP-ready).`
+      };
+    }
+    const fast = takePrefetchedPool(dom, exclude);
+    if (fast) return fast;
+    const formatted = await allocatePoolAddress(db, { style: 'pool', domain: dom, exclude, onStored: publishStored });
+    return {
+      ok: true,
+      address: formatted.address,
+      canonical: formatted.canonical,
+      style: formatted.style,
+      domain: formatted.domain,
+      provider: formatted.provider || 'tempgmails-pool',
+      live: true,
+      dot_variations: formatted.dot_variations,
+      inbox_url: `/inbox?address=${encodeURIComponent(formatted.address)}`,
+      note: `Live ${dom} pool address (OTP-ready).`
+    };
+  }
+
+  if (!EXTERNAL_POOL_DOMAINS.includes(dom)) {
+    throw Object.assign(new Error(`Unsupported pool domain: ${dom}`), { code: 'unsupported_domain', status: 400 });
+  }
+
+  if (customLocal && customLocal !== 'demo') {
+    const plusSplit = customLocal.split('+');
+    const rawBase = plusSplit[0].replace(/\./g, '');
+    const knownExt = db.prepare('SELECT DISTINCT base_account, provider FROM external_pool_sessions WHERE domain = ? ORDER BY RANDOM()').all(dom)
+      .filter(r => !isDeadExternalBase(dom, r.base_account));
+    const matched = knownExt.find(r => String(r.base_account || '').split('@')[0].replace(/\./g, '') === rawBase);
+    if (matched && plusSplit.length > 1 && plusSplit[1]) {
+      const directAddr = `${customLocal}@${dom}`;
+      if (matched.provider === 'emailmux-pool') {
+        try { await activateEmailMuxAddress(directAddr); } catch {}
+      }
+      saveExternalSession(db, { address: directAddr, provider: matched.provider, domain: dom, baseAccount: matched.base_account });
+      return {
+        ok: true,
+        address: directAddr,
+        canonical: matched.base_account,
+        domain: dom,
+        provider: matched.provider,
+        custom_mode: 'direct-plus',
+        live: true,
+        inbox_url: `/inbox?address=${encodeURIComponent(directAddr)}`,
+        note: `Live custom ${dom} address (OTP-ready).`
+      };
+    }
+    const cleanTag = customLocal.replace(/[^a-z0-9._-]/g, '').replace(/^[._-]+|[._-]+$/g, '').slice(0, 24) || 'custom';
+    let baseRow = null;
+    try {
+      const alloc = await allocateExternalPoolAddress(db, { domain: dom, exclude });
+      if (alloc && (alloc.base_account || alloc.canonical)) {
+        baseRow = { base_account: alloc.base_account || alloc.canonical, provider: alloc.provider };
+      }
+    } catch {}
+    if (!baseRow) {
+      baseRow = knownExt[0] || null;
+    }
+    if (!baseRow) {
+      throw Object.assign(new Error(`External pool for ${dom} temporarily unavailable`), { code: 'pool_unavailable', status: 502 });
+    }
+    const baseLocal = String(baseRow.base_account).split('@')[0];
+    const finalAddr = `${baseLocal}+${cleanTag}@${dom}`;
+    if (baseRow.provider === 'emailmux-pool') {
+      try { await activateEmailMuxAddress(finalAddr); } catch {}
+    }
+    saveExternalSession(db, { address: finalAddr, provider: baseRow.provider, domain: dom, baseAccount: baseRow.base_account });
+    return {
+      ok: true,
+      address: finalAddr,
+      canonical: baseRow.base_account,
+      domain: dom,
+      provider: baseRow.provider,
+      custom_mode: 'plus-on-live-base',
+      live: true,
+      inbox_url: `/inbox?address=${encodeURIComponent(finalAddr)}`,
+      note: `Live custom ${dom} address backed by real pool (OTP-ready).`
+    };
+  }
+
+  const fastExt = takePrefetchedPool(dom, exclude);
+  if (fastExt) return fastExt;
+  const out = await allocateExternalPoolAddress(db, { domain: dom, exclude });
+  return {
+    ok: true,
+    address: out.address,
+    canonical: out.canonical || out.base_account,
+    domain: out.domain,
+    provider: out.provider,
+    live: true,
+    inbox_url: `/inbox?address=${encodeURIComponent(out.address)}`,
+    note: `Live ${dom} pool address (OTP-ready).`
+  };
+}
+
+// Unified multi-provider allocator for gmail.com, googlemail.com, outlook.com, hotmail.com, icloud.com
+const poolNewHandler = async (req, res) => {
+  const body = req.body || {};
+  const domain = String(body.domain || req.query.domain || 'gmail.com').trim().toLowerCase();
+  const exclude = String(body.exclude || req.query.exclude || '');
+  const custom = String(body.custom || req.query.custom || '').trim().toLowerCase();
+  try {
+    if (!['gmail.com', 'googlemail.com', ...EXTERNAL_POOL_DOMAINS].includes(domain)) {
+      return res.status(400).json({ ok: false, error: 'unsupported_domain', supported: ['gmail.com', 'googlemail.com', ...EXTERNAL_POOL_DOMAINS] });
+    }
+    const result = await resolveOrAllocatePoolAddress({ domain, custom, exclude });
+    return res.json(result);
+  } catch (err) {
+    return res.status(err.status || 502).json({ ok: false, error: err.code || 'pool_unavailable', message: err.message });
+  }
+};
+apiRouter.all('/pool/new', poolNewHandler);
+apiRouter.all('/outlook/new', (req, res) => { req.query.domain = 'outlook.com'; return poolNewHandler(req, res); });
+apiRouter.all('/hotmail/new', (req, res) => { req.query.domain = 'hotmail.com'; return poolNewHandler(req, res); });
+apiRouter.all('/icloud/new', (req, res) => { req.query.domain = 'icloud.com'; return poolNewHandler(req, res); });
+apiRouter.get('/pool/status', (req, res) => {
+  res.json({ ok: true, gmail: gmailStatus(db), external: externalPoolStatus(db) });
+});
 
 // GET /api/v1/gmail/dots?address=someone@gmail.com&limit=32
 apiRouter.get('/gmail/dots', (req, res) => {
@@ -1610,12 +2108,8 @@ const gmailSyncHandler = async (req, res) => {
   const address = req.query.address || (req.body && req.body.address);
   try {
     if (address && isGmailAddress(address)) {
-      if (gmailHasAccount(db, address)) {
-        const out = await gmailSyncInbox(db, dataDir, address, { limit: Math.min(100, Number(req.query.limit) || 30), onStored: publishStored });
-        return res.json({ ok: true, provider: 'gmail-imap', account: address, ...out });
-      }
-      const inserted = await fetchTempGmailsMailbox(db, address, publishStored);
-      return res.json({ ok: true, provider: 'tempgmails-pool', account: address, stored: inserted.length, inserted });
+      const out = await syncGmailMailbox(db, dataDir, address, { limit: Math.min(100, Number(req.query.limit) || 30), onStored: publishStored });
+      return res.json({ ok: true, account: address, ...out });
     }
     const results = await gmailSyncAll(db, dataDir, { limit: 30, onStored: publishStored });
     return res.json({ ok: true, results });
@@ -1633,16 +2127,12 @@ apiRouter.get('/gmail/inbox', async (req, res) => {
     return res.status(400).json({ ok: false, error: 'invalid_address', message: 'Gunakan ?address=someone@gmail.com' });
   }
   const connected = gmailHasAccount(db, address);
-  const provider = connected ? 'gmail-imap' : 'tempgmails-pool';
+  const poolSess = !connected ? findPoolSession(db, address) : null;
+  const provider = connected ? 'gmail-imap' : (poolSess ? poolSess.provider : 'tempgmails-pool');
   let sync = null;
   if (String(req.query.sync || '1') !== '0') {
     try {
-      if (connected) {
-        sync = await gmailSyncInbox(db, dataDir, address, { limit: 30, onStored: publishStored });
-      } else {
-        const inserted = await fetchTempGmailsMailbox(db, address, publishStored);
-        sync = { provider: 'tempgmails-pool', fetched_new: inserted.length };
-      }
+      sync = await syncGmailMailbox(db, dataDir, address, { limit: 30, onStored: publishStored });
     } catch (e) {
       sync = { error: e.message };
     }
@@ -1684,7 +2174,7 @@ apiRouter.get('/gmail/inbox', async (req, res) => {
     canonical: canonicalGmail(address),
     count: filtered.length,
     categories: counts,
-    dot_variations: generateDotAliases(address, 16),
+    dot_variations: (poolSess && poolSess.provider === 'gtempmail-pool') ? [`${poolSess.local_plus_tag}@gmail.com`, `${poolSess.local_plus_tag}@googlemail.com`] : generateDotAliases(address, 16),
     sync,
     messages: filtered,
   });
@@ -1719,6 +2209,16 @@ apiRouter.post('/send', async (req, res) => {
   const { to, subject, text, html, from_name, reply_to, store } = req.body || {};
   if (!to || typeof to !== 'string' || !to.includes('@')) {
     return res.status(400).json({ ok: false, error: 'invalid_recipient' });
+  }
+  const toNorm = normalizeEmail(to);
+  const toDom = (toNorm.split('@')[1] || '').toLowerCase();
+  if (toDom.endsWith('.cv') && LOCAL_HOSTED_DOMAINS.has(toDom)) {
+    try {
+      const info = await sendViaLocalSmtp({ from: `noreply@${toDom}`, to: toNorm, subject: subject || '(no subject)', text: text || '', html: html || '', fromName: from_name || null });
+      return res.json({ ok: true, delivered: (info.accepted || []).length > 0, transport: 'local-smtp-mx', message_id: info.messageId, accepted: info.accepted, rejected: info.rejected, from: `noreply@${toDom}` });
+    } catch (err) {
+      return res.status(502).json({ ok: false, delivered: false, error: err.code || 'smtp_error', message: err.message });
+    }
   }
   // Relay first; fall back to connected Gmail account (App Password SMTP) so /send works without a relay secret.
   if (!relayConfigured()) {
@@ -2056,11 +2556,7 @@ mailCompatRouter.get('/random', async (req, res) => {
   }
 
   try {
-    const pool = await fetchTempGmailsRandom(exclude, db);
-    if (Array.isArray(pool.rawMessages) && pool.rawMessages.length) {
-      await fetchTempGmailsMailbox(db, pool.address, publishStored);
-    }
-    const formatted = gmailFormatPoolAlias(pool.address, { style, domain });
+    const formatted = await allocatePoolAddress(db, { style, domain, exclude, onStored: publishStored });
     const mbWhere = mailboxWhereClause(formatted.address);
     const rows = db.prepare(`SELECT id, from_email, from_name, subject, date, text, html, otp FROM messages WHERE ${mbWhere.sql} ORDER BY created_at DESC LIMIT 25`).all(...mbWhere.params);
     const msgs = rows.map(r => ({
@@ -2078,7 +2574,7 @@ mailCompatRouter.get('/random', async (req, res) => {
       account: {
         email: formatted.address,
         canonical: formatted.canonical,
-        provider: 'tempgmails-pool',
+        provider: formatted.provider || 'tempgmails-pool',
         created_at: new Date().toISOString()
       },
       messageCount: msgs.length,
@@ -2127,10 +2623,8 @@ mailCompatRouter.get('/:email', async (req, res) => {
   const email = normalizeEmail(req.params.email || '');
   if (!email.includes('@')) return res.status(400).json({ ok: false, error: 'invalid_email' });
   if (isGmailAddress(email)) {
-    if (gmailHasAccount(db, email)) {
-      try { await gmailSyncInbox(db, dataDir, email, { limit: 30, sinceDays: 7, onStored: publishStored }); } catch {}
-    } else if (String(req.query.sync || '1') !== '0') {
-      try { await fetchTempGmailsMailbox(db, email, publishStored); } catch {}
+    if (gmailHasAccount(db, email) || String(req.query.sync || '1') !== '0') {
+      try { await syncGmailMailbox(db, dataDir, email, { limit: 30, sinceDays: 7, onStored: publishStored }); } catch {}
     }
   }
   const mbWhere = mailboxWhereClause(email);
@@ -2279,23 +2773,29 @@ try {
   console.warn('[Neverla Mail SMTP] Notice: Embedded SMTP server skipped:', err.message);
 }
 
-// ── Real-time SSE Gmail Watcher (syncs open SSE Gmail streams every 5s) ───
+// ── Real-time SSE Watcher (syncs open SSE Gmail & upstream streams every 5s) ─
 let sseWatchBusy = false;
 setInterval(async () => {
   if (sseWatchBusy) return;
-  const openAddrs = activeStreamAddresses().filter(a => isGmailAddress(a));
+  const openAddrs = activeStreamAddresses();
   if (!openAddrs.length) return;
   sseWatchBusy = true;
   try {
-    const seenCanon = new Set();
+    const seenKeys = new Set();
     for (const addr of openAddrs) {
-      const c = canonicalGmail(addr);
-      if (seenCanon.has(c)) continue;
-      seenCanon.add(c);
-      if (gmailHasAccount(db, addr)) {
-        try { await gmailSyncInbox(db, dataDir, addr, { limit: 15, sinceDays: 1, onStored: publishStored }); } catch {}
+      if (isGmailAddress(addr)) {
+        const sess = findPoolSession(db, addr);
+        const key = sess ? `${sess.provider}:${sess.canonical_tag || sess.local_plus_tag}` : canonicalGmail(addr);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        try { await syncGmailMailbox(db, dataDir, addr, { limit: 15, sinceDays: 1, onStored: publishStored }); } catch {}
       } else {
-        try { await fetchTempGmailsMailbox(db, addr, publishStored); } catch {}
+        const domPart = addr.split('@')[1] || '';
+        if (GRABMAIL_OFFICIAL_DOMAINS.includes(domPart) || GUERRILLA_DOMAINS.includes(domPart) || MAILTM_DOMAINS.includes(domPart) || VERZ_DOMAINS.includes(domPart) || EXTERNAL_POOL_DOMAINS.includes(domPart) || TEMPMAILPLUS_DOMAINS.includes(domPart)) {
+          if (seenKeys.has(addr)) continue;
+          seenKeys.add(addr);
+          try { await syncUpstreamProviderMailbox(addr); } catch {}
+        }
       }
     }
   } finally {
@@ -2311,7 +2811,10 @@ setInterval(async () => {
   if (!gmailListAccounts(db).some(a => a.status === 'active')) return;
   gmailTickBusy = true;
   try {
-    const res = await gmailSyncAll(db, dataDir, { limit: 20, sinceDays: 2, onStored: publishStored });
+    const res = await Promise.race([
+      gmailSyncAll(db, dataDir, { limit: 20, sinceDays: 2, onStored: publishStored }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('gmailSyncAll timeout')), 25000))
+    ]);
     const stored = res.reduce((n, r) => n + (Array.isArray(r.stored) ? r.stored.length : 0), 0);
     if (stored) console.log(`[gmail] ticker stored ${stored} new message(s)`);
   } catch (e) {

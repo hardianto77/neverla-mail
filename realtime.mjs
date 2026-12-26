@@ -46,7 +46,8 @@ export function publish(address, payload) {
 // ── OTP / token extraction (hyphenated, numeric, alnum, link extraction) ─────
 const STRONG_KEYWORDS = [
   'verification code', 'one-time', 'one time', 'passcode', 'pass code',
-  'security code', 'auth code', 'login code', 'confirmation code',
+  'security code', 'auth code', 'login code', 'confirmation code', 'otp code',
+  'kode verifikasi', 'kode konfirmasi', 'kode otp', 'kode keamanan',
   'verifikasi', 'konfirmasi', 'otp', '2fa', 'two-factor', 'kode'
 ];
 const WEAK_KEYWORDS = [
@@ -140,7 +141,7 @@ export function extractOtp({ subject = '', text = '', html = '' } = {}) {
 
   const haystack = [sanitizeForScan(subj), plain, stripped].filter(Boolean).join(' \n ');
   const subjectEnd = sanitizeForScan(subj).length;
-  const subjHasOtpKw = /(verification\s*code|one[- ]time|passcode|security\s*code|login\s*code|\botp\b|\bkode\b|\bcode\b|\bpin\b|\b2fa\b)/i.test(subj);
+  const subjHasOtpKw = /(verification|verify|confirm|activation|auth|security\s*code|login\s*code|one[- ]time|passcode|\botp\b|\bkode\b|\bcode\b|\bpin\b|\b2fa\b)/i.test(subj);
 
   const candidates = [];
   const seen = new Set();
