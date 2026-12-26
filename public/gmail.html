@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Temp Gmail &amp; OTP — Neverla Mail</title>
+<title>OTP Mailbox Studio (All Domains, Gmail, Outlook, Hotmail, iCloud) — Neverla Mail</title>
 <meta name="theme-color" content="#0b1020">
 <link rel="icon" href="/favicon.svg?v=9" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico?v=9" sizes="16x16 32x32 48x48">
@@ -13,7 +13,7 @@
 <link rel="stylesheet" href="/assets/css/mobile.css?v=neverla_v9" media="(max-width: 959.98px)">
 <link rel="stylesheet" href="/assets/css/layout-v3.css?v=neverla_v9">
 <link rel="stylesheet" href="/assets/css/layout-v4.css?v=neverla_v9" />
-<script src="/assets/js/app.js?v=neverla_v10" defer></script>
+<script src="/assets/js/app.js?v=neverla_v24" defer></script>
 <script src="/assets/js/mobile.js?v=neverla_v9" defer></script>
 <style>
   .gm-card { background:#fff; border:1px solid var(--line,#e2e8f0); border-radius:var(--r,14px); padding:20px; box-shadow:var(--sh-1,0 1px 3px rgba(15,23,42,.06)); min-width:0; }
@@ -99,8 +99,8 @@
     <div class="gm-card">
       <div class="gm-card-head">
         <div>
-          <h1 class="gm-card-title">Temp Gmail &amp; Canonical Alias Inbox</h1>
-          <p class="gm-card-sub">Live <code>@gmail.com</code> / <code>@googlemail.com</code> pool + Dot-Trick + Plus-Tag + real-time SSE push.</p>
+          <h1 class="gm-card-title">OTP Mailbox &amp; Multi-Domain Studio</h1>
+          <p class="gm-card-sub">Live <code>@gmail.com</code>, <code>@googlemail.com</code>, <code>@outlook.com</code>, <code>@hotmail.com</code>, <code>@icloud.com</code> &amp; all Neverla domains — Random Name, Custom Email &amp; real-time OTP.</p>
         </div>
         <span id="providerPill" class="gm-pill-badge">Temp Gmail Pool</span>
       </div>
@@ -109,7 +109,7 @@
         <input id="activeAddress" class="gm-addr-in" type="text" readonly aria-label="Active Gmail address" placeholder="Loading Gmail address...">
         <button id="copyAddressBtn" class="btn btn-primary" type="button">Copy</button>
         <button id="refreshBtn" class="btn btn-ghost" type="button">Refresh</button>
-        <button id="mintBtn" class="btn btn-otp-test" type="button">New Gmail</button>
+        <button id="mintBtn" class="btn btn-otp-test" type="button">Random Name</button>
       </div>
 
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12.5px;color:var(--muted,#64748b);">
@@ -124,13 +124,17 @@
           <option value="dot">Dot-Trick (a.b.c)</option>
           <option value="both">Dot + Plus</option>
         </select>
-        <select id="aliasDomain" aria-label="Gmail domain">
+        <select id="aliasDomain" aria-label="Email domain">
           <option value="gmail.com">@gmail.com</option>
           <option value="googlemail.com">@googlemail.com</option>
+          <option value="outlook.com">@outlook.com</option>
+          <option value="hotmail.com">@hotmail.com</option>
+          <option value="icloud.com">@icloud.com</option>
+          <option value="neverla.web.id">@neverla.web.id</option>
         </select>
         <div class="gm-custom-row">
-          <input id="customAddressInput" type="email" placeholder="Load pool or @neverla.web.id address">
-          <button id="loadCustomBtn" class="btn btn-ghost" type="button">Load</button>
+          <input id="customAddressInput" type="text" placeholder="Custom name (e.g. budi99) or full email">
+          <button id="loadCustomBtn" class="btn btn-ghost" type="button">Use Custom</button>
         </div>
       </div>
 
@@ -285,11 +289,14 @@
     category: 'all',
     messages: [],
     selectedId: null,
-    es: null
+    es: null,
+    recentByDomain: {}
   };
   const $ = id => document.getElementById(id);
   const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const fmtProvider = p => p === 'tempgmails-pool' ? 'Temp Gmail Pool' : (p === 'gmail-imap' ? 'Protected Gmail' : (p === 'neverla-mx' ? 'Neverla MX' : (p || 'Temp Gmail Pool')));
+  const fmtProvider = p => (p === 'tempgmails-pool' || p === 'gmailgenerator-pool' || p === 'gtempmail-pool' || p === 'ghostinbox-pool' || p === 'temptf-pool' || p === 'emailmux-pool')
+    ? ('Live Pool (' + p.replace(/-pool$/, '') + ')')
+    : (p === 'gmail-imap' ? 'Protected Gmail' : (p === 'neverla-mx' ? 'Neverla MX' : (p || 'Live Pool')));
 
   async function copy(t, btn) {
     if (!t) return;
@@ -330,10 +337,28 @@
     $('dotsGrid').innerHTML = (r.variations || []).map(v => `<button type="button" class="gm-dot" data-dot="${esc(v)}">${esc(v)}</button>`).join('');
   }
 
+  function pushRecentAddr(addr) {
+    if (!addr || !addr.includes('@')) return;
+    const dom = addr.split('@')[1].toLowerCase();
+    const arr = state.recentByDomain[dom] || (state.recentByDomain[dom] = []);
+    if (!arr.includes(addr)) arr.push(addr);
+    if (arr.length > 30) state.recentByDomain[dom] = arr.slice(-30);
+  }
+  function getRecentExcludes(dom) {
+    const arr = state.recentByDomain[dom] || [];
+    const cur = (state.address && state.address.endsWith('@' + dom)) ? [state.address] : [];
+    return Array.from(new Set([...arr, ...cur])).slice(-25).join(',');
+  }
+
   function setAddress(addr, sync = true) {
     if (!addr || !addr.includes('@')) return;
     state.address = addr.trim().toLowerCase();
     state.selectedId = null;
+    pushRecentAddr(state.address);
+    const domPart = state.address.split('@')[1];
+    if ($('aliasDomain') && Array.from($('aliasDomain').options).some(o => o.value === domPart)) {
+      $('aliasDomain').value = domPart;
+    }
     localStorage.setItem('neverla_gmail_addr', state.address);
     $('activeAddress').value = state.address;
     if (!$('otpTo').value || $('otpTo').dataset.auto !== '0') { $('otpTo').value = state.address; $('otpTo').dataset.auto = '1'; }
@@ -342,19 +367,86 @@
     if (sync) loadInbox(true);
   }
 
+  const POOL_DOMS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'icloud.com']);
+  function isGmDom(d) { return d === 'gmail.com' || d === 'googlemail.com'; }
+  function randomLocalName(dom) {
+    if (typeof window.NeverlaRandomName === 'function') return window.NeverlaRandomName(null, dom);
+    const fn = ['adi','aditya','agatha','agung','ahmad','aisyah','akbar','alex','alfian','alvin','alya','amanda','amelia','amira','andi','andrew','angga','anisa','anita','anna','ardhi','ari','arif','arya','aulia','ayu','azka','bagas','bayu','bella','bima','bintang','brian','budi','cahya','caleb','chandra','chloe','citra','claire','clara','daniel','david','dedi','devi','dewi','dika','dimas','dina','dinda','dylan','eka','elena','emily','emma','eric','erika','ethan','evan','fadil','fahmi','fajar','farah','farhan','fauzan','felix','fikri','fiona','fitri','galang','galih','gita','grace','haikal','hana','hanif','haris','hasan','hendra','henry','ibrahim','ikhsan','ilham','indah','indra','intan','iqbal','irfan','ivan','jason','jasmine','jihan','jordan','julia','justin','kamila','karina','kartika','keisha','kelvin','kevin','khalid','kiara','krisna','laras','laura','leo','leon','liam','liana','linda','lucas','lukman','luna','luthfi','mahendra','malik','marcus','maulana','maya','melati','mia','michael','mira','nabila','nadia','nadine','nafis','naila','nanda','nathan','naufal','nayla','nicole','nina','nisa','noah','nova','nurul','oliver','olivia','omar','oscar','owen','pandu','pratama','putra','putri','rachel','raditya','rafael','rafi','rahma','rahmat','raka','rama','randi','rani','ratna','rayhan','regina','rehan','renata','reza','rian','ridho','ridwan','rifki','rina','rio','riska','rizal','rizki','rizky','robert','rudi','ryan','sabrina','salma','samuel','sandra','sarah','satria','sean','sekar','shafa','shania','sheila','shinta','sinta','sofia','sophia','steven','sultan','surya','syifa','tania','tasya','taufik','teguh','tiara','tommy','umar','vera','victor','viona','wahyu','widya','wulan','yasmin','yoga','yuda','yulia','yuna','yunita','yusuf','zack','zahra','zaki','zidan','zoe'];
+    const ln = ['pratama','lestari','santoso','wijaya','saputra','saputri','morgan','carter','hidayat','wilson','nugroho','nugraha','hakim','brooks','utami','kusuma','parker','setiawan','wibowo','widodo','hardianto','hartono','haryanto','firmansyah','ramadhan','maulana','mahendra','permadi','permana','permata','prabowo','pradana','prasetyo','prayoga','purnama','purnomo','purwanto','gunawan','kurniawan','darmawan','sanjaya','susanto','susilo','sutrisno','iskandar','siregar','lubis','nasution','pangestu','wardana','wulandari','handayani','rahmawati','rahayu','oktaviani','anggara','ardiansyah','arifin','azhari','budiman','efendi','halim','hamzah','husein','ibrahim','ismail','kencana','khalid','mahardika','mulyadi','nurdin','ridwan','sulaiman','wirawan','zakaria','anderson','bailey','baker','bennett','campbell','clark','cooper','davis','evans','foster','garcia','harris','hill','howard','hughes','jackson','james','johnson','jones','kelly','king','lewis','martin','miller','mitchell','moore','morris','murphy','nelson','oliver','phillips','reed','roberts','robinson','scott','smith','stewart','taylor','thomas','thompson','turner','walker','ward','watson','white','williams','young'];
+    const a = fn[Math.floor(Math.random() * fn.length)];
+    const b = ln[Math.floor(Math.random() * ln.length)];
+    const tag = 100 + Math.floor(Math.random() * 900);
+    return dom === 'euploading.com' ? `${a}${b}${tag}` : `${a}.${b}${tag}`;
+  }
+
+  async function resolveCustomOrPool(rawInput, fallbackDom) {
+    const raw = String(rawInput || '').trim().toLowerCase();
+    if (!raw) return null;
+    const at = raw.lastIndexOf('@');
+    const dom = at > 0 ? raw.slice(at + 1) : String(fallbackDom || $('aliasDomain').value || 'gmail.com').toLowerCase();
+    let local = at > 0 ? raw.slice(0, at) : raw;
+    if (dom === 'euploading.com') local = local.replace(/[^a-z0-9]/g, '');
+    if (!local) return null;
+    if ($('aliasDomain') && Array.from($('aliasDomain').options).some(o => o.value === dom)) {
+      $('aliasDomain').value = dom;
+    }
+    if (POOL_DOMS.has(dom)) {
+      const res = await fetch('/api/v1/pool/new', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: dom, custom: local })
+      }).then(x => x.json()).catch(() => null);
+      if (res && res.ok && res.address) return res;
+      return null;
+    }
+    return { ok: true, address: `${local}@${dom}`, canonical: `${local}@${dom}`, provider: 'neverla-mx', domain: dom };
+  }
+
   async function mintAddress(overrideStyle, reuseCurrentBase = false) {
     const style = overrideStyle || $('aliasStyle').value || 'pool';
-    const domain = $('aliasDomain').value || 'gmail.com';
-    const payload = { style, domain, exclude: reuseCurrentBase ? '' : state.address };
-    if (reuseCurrentBase && state.address && (state.address.endsWith('@gmail.com') || state.address.endsWith('@googlemail.com'))) {
-      payload.base = state.address;
+    const domain = String($('aliasDomain').value || 'gmail.com').toLowerCase();
+    const btn = $('mintBtn');
+    const origText = btn ? btn.textContent : 'Random Name';
+    if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+    try {
+      if (!POOL_DOMS.has(domain)) {
+        const addr = `${randomLocalName(domain)}@${domain}`;
+        $('providerPill').textContent = 'Neverla Live Inbox';
+        setAddress(addr, true);
+        return;
+      }
+      if (!isGmDom(domain)) {
+        const r = await fetch('/api/v1/pool/new', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ domain, exclude: getRecentExcludes(domain) })
+        }).then(x => x.json()).catch(() => null);
+        if (r && r.ok && r.address) {
+          $('providerPill').textContent = fmtProvider(r.provider);
+          setAddress(r.address, true);
+        } else {
+          $('providerPill').textContent = (r && r.error) || 'Pool Unavailable';
+        }
+        return;
+      }
+      const payload = { style, domain, exclude: reuseCurrentBase ? '' : getRecentExcludes(domain) };
+      if (reuseCurrentBase && state.address && (state.address.endsWith('@gmail.com') || state.address.endsWith('@googlemail.com'))) {
+        payload.base = state.address;
+      }
+      const r = await fetch('/api/v1/gmail/new', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(x => x.json()).catch(() => null);
+      if (r && r.ok && r.address) {
+        $('providerPill').textContent = fmtProvider(r.provider);
+        setAddress(r.address, true);
+      } else {
+        $('providerPill').textContent = (r && r.error) || 'Pool Sibuk — Coba Lagi';
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
     }
-    const r = await fetch('/api/v1/gmail/new', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).then(x => x.json()).catch(() => null);
-    if (r && r.ok && r.address) setAddress(r.address, true);
   }
 
   function renderInbox() {
@@ -377,7 +469,12 @@
     const j = await fetch(url).then(x => x.json()).catch(() => null);
     if (!j) return;
     state.messages = j.messages || [];
-    const c = j.categories || { all: state.messages.length, primary: 0, promotions: 0, social: 0 };
+    const c = j.categories || state.messages.reduce((acc, m) => {
+      acc.all++;
+      const cat = m.category || 'primary';
+      acc[cat] = (acc[cat] || 0) + 1;
+      return acc;
+    }, { all: 0, primary: 0, promotions: 0, social: 0 });
     $('cnt-all').textContent = c.all ?? state.messages.length;
     $('cnt-primary').textContent = c.primary ?? 0;
     $('cnt-promotions').textContent = c.promotions ?? 0;
@@ -411,14 +508,27 @@
   $('copyAddressBtn').onclick = () => copy($('activeAddress').value, $('copyAddressBtn'));
   $('mintBtn').onclick = () => mintAddress();
   $('aliasStyle').onchange = () => mintAddress($('aliasStyle').value, true);
-  $('aliasDomain').onchange = () => mintAddress($('aliasStyle').value, true);
+  $('aliasDomain').onchange = () => mintAddress($('aliasStyle').value, false);
   $('refreshBtn').onclick = () => loadInbox(true);
-  $('loadCustomBtn').onclick = () => setAddress($('customAddressInput').value || $('activeAddress').value, true);
+  $('loadCustomBtn').onclick = async () => {
+    const val = ($('customAddressInput').value || '').trim();
+    if (!val) return setAddress($('activeAddress').value, true);
+    $('providerPill').textContent = 'Resolving...';
+    const r = await resolveCustomOrPool(val, $('aliasDomain').value);
+    if (!r || !r.address) {
+      $('providerPill').textContent = 'Pool Unavailable';
+      alert('Gagal membuat custom email pada domain tersebut. Coba nama lain atau klik Random Name.');
+      return;
+    }
+    $('providerPill').textContent = fmtProvider(r.provider);
+    setAddress(r.address, true);
+  };
+  $('customAddressInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('loadCustomBtn').click(); } });
   $('dotsGrid').onclick = e => { const b = e.target.closest('[data-dot]'); if (b) { setAddress(b.dataset.dot, true); copy(b.dataset.dot, b); } };
   $('catTabs').onclick = e => { const b = e.target.closest('[data-cat]'); if (!b) return; state.category = b.dataset.cat; document.querySelectorAll('#catTabs .gm-tab').forEach(t => t.classList.toggle('active', t === b)); renderInbox(); };
   $('inboxList').onclick = e => { const c = e.target.closest('[data-copy-otp]'); if (c) { e.stopPropagation(); return copy(c.dataset.copyOtp, c); } const it = e.target.closest('[data-msg-id]'); if (it) openMsg(it.dataset.msgId); };
   $('otpTo').oninput = () => { $('otpTo').dataset.auto = '0'; };
-  $('useNeverlaSampleBtn').onclick = () => { $('otpTo').value = 'otp' + Math.random().toString(36).slice(2,7) + '@neverla.web.id'; $('otpTo').dataset.auto = '0'; };
+  $('useNeverlaSampleBtn').onclick = () => { $('otpTo').value = randomLocalName('neverla.web.id') + '@neverla.web.id'; $('otpTo').dataset.auto = '0'; };
 
   $('sendBtn').onclick = async () => {
     const box = $('sendResult');
@@ -436,7 +546,7 @@
         code: $('otpCode').value || undefined,
         verify: true,
         reveal: true,
-        wait: 25
+        wait: 60
       })
     }).then(x => x.json()).catch(e => ({ ok: false, message: e.message }));
 
@@ -484,7 +594,8 @@
     $('relayStateText').textContent = 'Standby';
   });
 
-  if (state.address && !/@gmail\.com$/i.test(state.address)) setAddress(state.address, true);
+  if (qs.get('address')) setAddress(state.address, true);
+  else if (state.address && !/@(gmail|googlemail)\.com$/i.test(state.address)) setAddress(state.address, true);
   else mintAddress('pool');
 })();
 </script>
